@@ -5,7 +5,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { IUserRepository } from '../../../../domain/repositories/user.repository.interface';
-import { IRefreshTokenRepository } from '../../../../domain/repositories/refresh-token.repository.interface';
+import { IAdminUserManagementRepository } from '../../../../domain/repositories/admin-user-management.repository.interface';
+import { AdminActionType } from '../../../../domain/enums/admin-action-type.enum';
 import { AdminUserResponseDto } from '../../../dto/admin-user-management/admin-user.response.dto';
 import { AdminUserMapper } from '../../../mappers/admin-user-management.mapper';
 import { IDeactivateAdminUserUseCase } from '../interface/deactivate-admin-user.use-case.interface';
@@ -15,8 +16,8 @@ export class DeactivateAdminUserUseCase implements IDeactivateAdminUserUseCase {
   constructor(
     @Inject(IUserRepository)
     private readonly userRepository: IUserRepository,
-    @Inject(IRefreshTokenRepository)
-    private readonly refreshTokenRepository: IRefreshTokenRepository,
+    @Inject(IAdminUserManagementRepository)
+    private readonly adminUserManagementRepository: IAdminUserManagementRepository,
   ) {}
 
   async execute(
@@ -46,15 +47,24 @@ export class DeactivateAdminUserUseCase implements IDeactivateAdminUserUseCase {
       return AdminUserMapper.toResponseDto(user);
     }
 
-    // 5. Soft-delete / deactivate by setting ONLY isActive: false (never hard-delete)
-    const updatedUser = await this.userRepository.update(userId, {
-      isActive: false,
-    });
+    // 5. Soft-delete user, revoke active refresh tokens, and record AdminAction atomically
+    const updatedUser =
+      await this.adminUserManagementRepository.executeUserMutation({
+        targetUserId: userId,
+        userUpdate: { isActive: false },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: currentAdminId,
+          actionType: AdminActionType.USER_DEACTIVATED,
+          notes: JSON.stringify({
+            previousIsActive: user.isActive,
+            newIsActive: false,
+          }),
+        },
+      });
 
-    // 6. Revoke all active refresh sessions across all devices for the deactivated user
-    await this.refreshTokenRepository.revokeAllForUser(userId, 'ADMIN_REVOKED');
-
-    // 7. Return safe AdminUserResponseDto
+    // 6. Return safe AdminUserResponseDto
     return AdminUserMapper.toResponseDto(updatedUser);
   }
 }

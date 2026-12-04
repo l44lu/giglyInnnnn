@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutGrid,
@@ -54,30 +54,49 @@ export const WorkerSidebar: React.FC<WorkerSidebarProps> = ({
   const activeVersion = propAvatarVersion ?? syncedVersion;
   const [avatarObjectUrl, setAvatarObjectUrl] = useState<string | null>(null);
   const [avatarLoadError, setAvatarLoadError] = useState<boolean>(false);
+  const avatarObjectUrlRef = useRef<string | null>(null);
 
   const rawAvatarUrl = user?.avatarUrl?.trim();
 
   useEffect(() => {
     let isMounted = true;
-    let localUrl: string | null = null;
+    const abortController = new AbortController();
 
     const loadAvatar = async () => {
-      if (!rawAvatarUrl) {
+      if (!user?.id || !rawAvatarUrl) {
+        if (avatarObjectUrlRef.current) {
+          URL.revokeObjectURL(avatarObjectUrlRef.current);
+          avatarObjectUrlRef.current = null;
+        }
+        setAvatarObjectUrl(null);
+        setAvatarLoadError(false);
         return;
       }
 
+      // Immediately clear displayed avatar on identity or URL change so stale avatar does not linger
+      if (avatarObjectUrlRef.current) {
+        URL.revokeObjectURL(avatarObjectUrlRef.current);
+        avatarObjectUrlRef.current = null;
+      }
+      setAvatarObjectUrl(null);
+      setAvatarLoadError(false);
+
       try {
-        const blob = await fetchWorkerAvatarBlob(activeVersion);
-        if (!isMounted) return;
+        const blob = await fetchWorkerAvatarBlob(
+          activeVersion,
+          abortController.signal,
+        );
+        if (!isMounted || abortController.signal.aborted) return;
         if (blob) {
-          localUrl = URL.createObjectURL(blob);
+          const localUrl = URL.createObjectURL(blob);
+          avatarObjectUrlRef.current = localUrl;
           setAvatarObjectUrl(localUrl);
           setAvatarLoadError(false);
         } else {
           setAvatarObjectUrl(null);
         }
       } catch {
-        if (isMounted) {
+        if (isMounted && !abortController.signal.aborted) {
           setAvatarObjectUrl(null);
           setAvatarLoadError(true);
         }
@@ -88,11 +107,13 @@ export const WorkerSidebar: React.FC<WorkerSidebarProps> = ({
 
     return () => {
       isMounted = false;
-      if (localUrl) {
-        URL.revokeObjectURL(localUrl);
+      abortController.abort();
+      if (avatarObjectUrlRef.current) {
+        URL.revokeObjectURL(avatarObjectUrlRef.current);
+        avatarObjectUrlRef.current = null;
       }
     };
-  }, [rawAvatarUrl, activeVersion]);
+  }, [user?.id, rawAvatarUrl, activeVersion]);
 
   const currentAvatarUrl = rawAvatarUrl ? avatarObjectUrl : null;
 

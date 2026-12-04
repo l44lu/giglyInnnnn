@@ -22,6 +22,12 @@ import { IAcceptJobApplicationUseCase } from '../../application/use-cases/job-po
 import { AcceptJobApplicationUseCase } from '../../application/use-cases/job-posting/implementation/accept-job-application.use-case';
 import { IRejectJobApplicationUseCase } from '../../application/use-cases/job-posting/interface/reject-job-application.use-case.interface';
 import { RejectJobApplicationUseCase } from '../../application/use-cases/job-posting/implementation/reject-job-application.use-case';
+import { GetRecruiterJobPostByIdUseCase } from '../../application/use-cases/job-posting/implementation/get-recruiter-job-post-by-id.use-case';
+import { UpdateJobPostUseCase } from '../../application/use-cases/job-posting/implementation/update-job-post.use-case';
+import { PublishJobPostUseCase } from '../../application/use-cases/job-posting/implementation/publish-job-post.use-case';
+import { TransitionJobPostStatusUseCase } from '../../application/use-cases/job-posting/implementation/transition-job-post-status.use-case';
+import { IJobCategoryRepository } from '../../domain/repositories/job-category.repository.interface';
+import { ISkillRepository } from '../../domain/repositories/skill.repository.interface';
 import { JobApplicationEntity } from '../../domain/entities/job-application.entity';
 import {
   ApplicationAuthorizationError,
@@ -62,16 +68,14 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
   let getJobCategoriesUseCase: jest.Mocked<IGetJobCategoriesUseCase>;
   let getRecruiterProfileUseCase: jest.Mocked<IGetRecruiterProfileUseCase>;
   let createDraftJobPostUseCase: jest.Mocked<ICreateDraftJobPostUseCase>;
-  let publishJobPostUseCase: jest.Mocked<IPublishJobPostUseCase>;
   let getRecruiterJobPostsUseCase: jest.Mocked<IGetRecruiterJobPostsUseCase>;
-  let getRecruiterJobPostByIdUseCase: jest.Mocked<IGetRecruiterJobPostByIdUseCase>;
-  let updateJobPostUseCase: jest.Mocked<IUpdateJobPostUseCase>;
-  let transitionJobPostStatusUseCase: jest.Mocked<ITransitionJobPostStatusUseCase>;
 
   let mockRecruiterProfileRepository: jest.Mocked<IRecruiterProfileRepository>;
   let mockJobPostRepository: jest.Mocked<IJobPostRepository>;
   let mockJobApplicationRepository: jest.Mocked<IJobApplicationRepository>;
   let mockUserRepository: jest.Mocked<IUserRepository>;
+  let mockJobCategoryRepository: jest.Mocked<IJobCategoryRepository>;
+  let mockSkillRepository: jest.Mocked<ISkillRepository>;
 
   let ownerToken: string;
   let otherRecruiterToken: string;
@@ -91,7 +95,12 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
   const otherRecruiterProfileId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
   const ownerJobId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const ownerDraftJobId = 'c1111111-1111-4111-8111-111111111111';
+  const otherJobId = 'd2222222-2222-4222-8222-222222222222';
   const missingJobId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+  const ownerApplicationId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const otherApplicationId = 'e2222222-2222-4222-8222-222222222222';
 
   const ownerUser = new UserEntities({
     id: ownerUserId,
@@ -188,6 +197,38 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
     status: JobStatus.OPEN,
     adminReviewStatus: 'approved',
     adminNotes: 'Internal admin review note',
+    createdAt: new Date('2026-11-01T00:00:00Z'),
+    updatedAt: new Date('2026-11-01T00:00:00Z'),
+  });
+
+  const ownerDraftJobPost = new JobPostEntity({
+    id: ownerDraftJobId,
+    recruiterId: ownerRecruiterProfileId,
+    categoryId: 'cat-uuid-1',
+    title: 'Draft Warehouse Lead',
+    description: 'Draft warehouse shift',
+    workType: WorkType.LOCAL,
+    workersNeeded: 2,
+    paymentStructure: PaymentStructure.HOURLY,
+    hourlyRate: 25,
+    status: JobStatus.DRAFT,
+    adminReviewStatus: 'pending',
+    createdAt: new Date('2026-11-01T00:00:00Z'),
+    updatedAt: new Date('2026-11-01T00:00:00Z'),
+  });
+
+  const otherJobPost = new JobPostEntity({
+    id: otherJobId,
+    recruiterId: otherRecruiterProfileId,
+    categoryId: 'cat-uuid-1',
+    title: 'Other Recruiter Job',
+    description: 'Other recruiter description',
+    workType: WorkType.LOCAL,
+    workersNeeded: 1,
+    paymentStructure: PaymentStructure.HOURLY,
+    hourlyRate: 30,
+    status: JobStatus.OPEN,
+    adminReviewStatus: 'approved',
     createdAt: new Date('2026-11-01T00:00:00Z'),
     updatedAt: new Date('2026-11-01T00:00:00Z'),
   });
@@ -311,11 +352,7 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
     getJobCategoriesUseCase = { execute: jest.fn() };
     getRecruiterProfileUseCase = { execute: jest.fn() };
     createDraftJobPostUseCase = { execute: jest.fn() };
-    publishJobPostUseCase = { execute: jest.fn() };
     getRecruiterJobPostsUseCase = { execute: jest.fn() };
-    getRecruiterJobPostByIdUseCase = { execute: jest.fn() };
-    updateJobPostUseCase = { execute: jest.fn() };
-    transitionJobPostStatusUseCase = { execute: jest.fn() };
 
     mockRecruiterProfileRepository = {
       findById: jest.fn(),
@@ -361,6 +398,33 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
       updatePassword: jest.fn(),
     };
 
+    mockJobCategoryRepository = {
+      findById: jest.fn().mockImplementation((id: string) => {
+        if (id === 'cat-uuid-1') {
+          return Promise.resolve({
+            id: 'cat-uuid-1',
+            name: 'General',
+            description: null,
+            isActive: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
+        }
+        return Promise.resolve(null);
+      }),
+      create: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+      findAll: jest.fn(),
+    } as unknown as jest.Mocked<IJobCategoryRepository>;
+
+    mockSkillRepository = {
+      findById: jest.fn(),
+      findByIds: jest.fn().mockResolvedValue([]),
+      create: jest.fn(),
+      findAll: jest.fn(),
+    } as unknown as jest.Mocked<ISkillRepository>;
+
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [JobPostingController],
       providers: [
@@ -376,19 +440,27 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
           provide: ICreateDraftJobPostUseCase,
           useValue: createDraftJobPostUseCase,
         },
-        { provide: IPublishJobPostUseCase, useValue: publishJobPostUseCase },
+        { provide: IPublishJobPostUseCase, useClass: PublishJobPostUseCase },
         {
           provide: IGetRecruiterJobPostsUseCase,
           useValue: getRecruiterJobPostsUseCase,
         },
         {
           provide: IGetRecruiterJobPostByIdUseCase,
-          useValue: getRecruiterJobPostByIdUseCase,
+          useClass: GetRecruiterJobPostByIdUseCase,
         },
-        { provide: IUpdateJobPostUseCase, useValue: updateJobPostUseCase },
+        { provide: IUpdateJobPostUseCase, useClass: UpdateJobPostUseCase },
         {
           provide: ITransitionJobPostStatusUseCase,
-          useValue: transitionJobPostStatusUseCase,
+          useClass: TransitionJobPostStatusUseCase,
+        },
+        {
+          provide: IJobCategoryRepository,
+          useValue: mockJobCategoryRepository,
+        },
+        {
+          provide: ISkillRepository,
+          useValue: mockSkillRepository,
         },
         {
           provide: IGetJobApplicationsUseCase,
@@ -486,8 +558,119 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
       if (id === ownerJobId) {
         return Promise.resolve(ownerJobPost);
       }
+      if (id === ownerDraftJobId) {
+        return Promise.resolve(ownerDraftJobPost);
+      }
+      if (id === otherJobId) {
+        return Promise.resolve(otherJobPost);
+      }
       return Promise.resolve(null);
     });
+
+    mockJobPostRepository.findByIdWithSkills.mockImplementation(
+      (id: string) => {
+        if (id === ownerJobId) {
+          return Promise.resolve(ownerJobPost);
+        }
+        if (id === ownerDraftJobId) {
+          return Promise.resolve(ownerDraftJobPost);
+        }
+        if (id === otherJobId) {
+          return Promise.resolve(otherJobPost);
+        }
+        return Promise.resolve(null);
+      },
+    );
+
+    mockJobPostRepository.update.mockResolvedValue(ownerJobPost);
+    mockJobPostRepository.updateWithSkills.mockResolvedValue(ownerJobPost);
+
+    getRecruiterProfileUseCase.execute.mockImplementation((userId: string) => {
+      if (userId === ownerUserId) {
+        return Promise.resolve({
+          id: ownerRecruiterProfileId,
+        } as never);
+      }
+      if (userId === otherRecruiterUserId) {
+        return Promise.resolve({
+          id: otherRecruiterProfileId,
+        } as never);
+      }
+      return Promise.reject(
+        new NotFoundException('Recruiter profile not found') as Error,
+      );
+    });
+
+    const defaultTransitionHandler = (params: any) => {
+      const isOwnerJob =
+        params.jobPostId === ownerJobId || params.jobPostId === ownerDraftJobId;
+      const isOtherJob = params.jobPostId === otherJobId;
+
+      if (!isOwnerJob && !isOtherJob) {
+        return Promise.reject(
+          new ApplicationNotFoundError('Job post not found'),
+        );
+      }
+
+      const expectedRecruiter = isOwnerJob
+        ? ownerRecruiterProfileId
+        : otherRecruiterProfileId;
+      if (params.recruiterId !== expectedRecruiter) {
+        return Promise.reject(
+          new ApplicationAuthorizationError(
+            'You do not have permission to manage applications for this job',
+          ),
+        );
+      }
+
+      const isOwnerApp = params.applicationId === ownerApplicationId;
+      const isOtherApp = params.applicationId === otherApplicationId;
+
+      if (!isOwnerApp && !isOtherApp) {
+        return Promise.reject(
+          new ApplicationNotFoundError('Job application not found'),
+        );
+      }
+
+      const appJobId = isOwnerApp ? ownerJobId : otherJobId;
+      if (appJobId !== params.jobPostId) {
+        return Promise.reject(
+          new ApplicationNotFoundError('Job application not found'),
+        );
+      }
+
+      return Promise.resolve({
+        application: new JobApplicationEntity({
+          id: params.applicationId,
+          jobPostId: params.jobPostId,
+          workerId: 'worker-profile-uuid-1',
+          status: JobApplicationStatus.SHORTLISTED,
+          expectedPay: 30,
+          availableDate: null,
+          appliedAt: new Date('2026-11-11T10:00:00.000Z'),
+          updatedAt: new Date('2026-11-12T13:00:00.000Z'),
+        }),
+        previousStatus: JobApplicationStatus.PENDING,
+        jobStatus: JobStatus.OPEN,
+      });
+    };
+
+    mockJobApplicationRepository.shortlistApplication.mockImplementation(
+      defaultTransitionHandler,
+    );
+    mockJobApplicationRepository.acceptApplication.mockImplementation(
+      (params: any) =>
+        defaultTransitionHandler(params).then((res) => ({
+          ...res,
+          workersNeeded: 1,
+          acceptedCount: 1,
+          jobFilled: true,
+          autoRejectedCount: 0,
+        })),
+    );
+    mockJobApplicationRepository.rejectApplication.mockImplementation(
+      defaultTransitionHandler,
+    );
 
     mockJobApplicationRepository.findByJobPostId.mockResolvedValue(
       sampleRepositoryResult,
@@ -1107,6 +1290,209 @@ describe('JobPostingController HTTP Pipeline (/recruiter/jobs/:id/applications)'
       expect(capacityRes.body.message).toBe(
         'Job has already reached its hiring capacity',
       );
+    });
+  });
+
+  describe('Cross-Recruiter IDOR Protection (Recruiter B -> Recruiter A Resources)', () => {
+    const validUpdateDto = {
+      categoryId: 'cat-uuid-1',
+      title: 'Unauthorized Modification',
+      description: 'Attempting to overwrite another recruiter job',
+      workType: WorkType.LOCAL,
+      paymentStructure: PaymentStructure.HOURLY,
+      hourlyRate: 35,
+    };
+
+    it('GET /recruiter/jobs/:id - Recruiter B cannot read Recruiter A job (403 Forbidden)', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/recruiter/jobs/${ownerJobId}`)
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to view this job post',
+      );
+    });
+
+    it('PATCH /recruiter/jobs/:id - Recruiter B cannot update Recruiter A job (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/recruiter/jobs/${ownerJobId}`)
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .send(validUpdateDto)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to edit this job post',
+      );
+
+      // Verify repository mutation methods were never invoked
+      expect(mockJobPostRepository.update).not.toHaveBeenCalled();
+      expect(mockJobPostRepository.updateWithSkills).not.toHaveBeenCalled();
+    });
+
+    it('PATCH /recruiter/jobs/:id/publish - Recruiter B cannot publish Recruiter A draft job (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/recruiter/jobs/${ownerDraftJobId}/publish`)
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to publish this job post',
+      );
+
+      expect(mockJobPostRepository.update).not.toHaveBeenCalled();
+      expect(mockJobPostRepository.updateWithSkills).not.toHaveBeenCalled();
+    });
+
+    it('PATCH /recruiter/jobs/:id/pause - Recruiter B cannot pause Recruiter A job (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/recruiter/jobs/${ownerJobId}/pause`)
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to modify this job post',
+      );
+
+      expect(mockJobPostRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH /recruiter/jobs/:id/close - Recruiter B cannot close Recruiter A job (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(`/recruiter/jobs/${ownerJobId}/close`)
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to modify this job post',
+      );
+
+      expect(mockJobPostRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('GET /recruiter/jobs/:id/applications - Recruiter B cannot view Recruiter A applications (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/recruiter/jobs/${ownerJobId}/applications`)
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to view applications for this job post',
+      );
+
+      expect(
+        mockJobApplicationRepository.findByJobPostId,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('PATCH .../shortlist - Recruiter B cannot shortlist Recruiter A applicant (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(
+          `/recruiter/jobs/${ownerJobId}/applications/${ownerApplicationId}/shortlist`,
+        )
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to manage applications for this job',
+      );
+
+      expect(mockJobApplicationRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH .../accept - Recruiter B cannot accept Recruiter A applicant (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(
+          `/recruiter/jobs/${ownerJobId}/applications/${ownerApplicationId}/accept`,
+        )
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to manage applications for this job',
+      );
+
+      expect(mockJobApplicationRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH .../reject - Recruiter B cannot reject Recruiter A applicant (403 Forbidden, repository unchanged)', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(
+          `/recruiter/jobs/${ownerJobId}/applications/${ownerApplicationId}/reject`,
+        )
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${otherRecruiterToken}`)
+        .expect(403);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to manage applications for this job',
+      );
+
+      expect(mockJobApplicationRepository.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Job / Application Relationship Integrity (Mismatched Job ID and Application ID)', () => {
+    it('PATCH .../shortlist returns 404 Not Found when application belongs to Job B, called on Job A URL', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(
+          `/recruiter/jobs/${ownerJobId}/applications/${otherApplicationId}/shortlist`,
+        )
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${ownerToken}`)
+        .expect(404);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(404);
+      expect(res.body.message).toBe('Job application not found');
+
+      expect(mockJobApplicationRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH .../accept returns 404 Not Found when application belongs to Job B, called on Job A URL', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(
+          `/recruiter/jobs/${ownerJobId}/applications/${otherApplicationId}/accept`,
+        )
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${ownerToken}`)
+        .expect(404);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(404);
+      expect(res.body.message).toBe('Job application not found');
+
+      expect(mockJobApplicationRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH .../reject returns 404 Not Found when application belongs to Job B, called on Job A URL', async () => {
+      const res = await request(app.getHttpServer())
+        .patch(
+          `/recruiter/jobs/${ownerJobId}/applications/${otherApplicationId}/reject`,
+        )
+        .set('Cookie', `${ACCESS_TOKEN_COOKIE_NAME}=${ownerToken}`)
+        .expect(404);
+
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(404);
+      expect(res.body.message).toBe('Job application not found');
+
+      expect(mockJobApplicationRepository.update).not.toHaveBeenCalled();
     });
   });
 });

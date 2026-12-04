@@ -86,7 +86,14 @@ export const formatStartDate = (isoString?: string | null): string => {
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export const formatCompensation = (
-  item: JobDiscoveryItem,
+  item: Pick<
+    JobDiscoveryItem,
+    | "paymentStructure"
+    | "hourlyRate"
+    | "budgetAmount"
+    | "estimatedDuration"
+    | "shiftDuration"
+  >,
 ): { amount: string; label: string } => {
   if (item.paymentStructure === PaymentStructure.HOURLY) {
     const rate =

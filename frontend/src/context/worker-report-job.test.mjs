@@ -764,13 +764,13 @@ describe("Feature 3, Step 9.3: Worker Report Job Frontend Implementation", () =>
       );
     });
 
-    test("7.2. Apply action remains a strictly decoupled placeholder without premature mutation", () => {
+    test("7.2. Apply action opens ApplyJobModal without mutating filters or discovery state", () => {
       const pageContent = fs.readFileSync(findJobsPagePath, "utf-8");
 
       assert.match(
         pageContent,
-        /const handleApply = useCallback\(\(item: JobDiscoveryItem\) => \{[\s\S]*?\/\/ Boundary placeholder[\s\S]*?void item;[\s\S]*?\}, \[\]\);/,
-        "handleApply must remain an isolated boundary placeholder",
+        /const handleApply = useCallback\(\(item: JobDiscoveryItem\) => \{\s*setApplyingJob\(item\);\s*\}, \[\]\);/,
+        "handleApply must set applyingJob without mutating filters or discovery lists",
       );
     });
 

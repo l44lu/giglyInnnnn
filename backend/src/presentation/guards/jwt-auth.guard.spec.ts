@@ -1,6 +1,7 @@
 import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtAuthGuard } from './jwt-auth.guard';
+import { Reflector } from '@nestjs/core';
+import { AUTH_COMPLETED_KEY, JwtAuthGuard } from './jwt-auth.guard';
 import { IUserRepository } from '../../domain/repositories/user.repository.interface';
 import { UserEntities } from '../../domain/entities/user.entities';
 import { Role } from '../../domain/enums/role.enum';
@@ -18,15 +19,18 @@ describe('JwtAuthGuard', () => {
   let userRepository: jest.Mocked<IUserRepository>;
   let authCookieService: AuthCookieService;
   let configService: jest.Mocked<ConfigService>;
+  let reflector: jest.Mocked<Reflector>;
 
   const mockExecutionContext = (
     authHeader?: string,
     cookies?: Record<string, string>,
+    requestOverrides?: Record<string | symbol, unknown>,
   ) => {
     const request: {
       headers: Record<string, string>;
       cookies?: Record<string, string>;
       user?: unknown;
+      [key: symbol]: unknown;
     } = {
       headers: authHeader ? { authorization: authHeader } : {},
       cookies:
@@ -35,12 +39,15 @@ describe('JwtAuthGuard', () => {
           : authHeader
             ? {}
             : { access_token: 'valid.jwt.token' },
+      ...requestOverrides,
     };
 
     return {
       switchToHttp: () => ({
         getRequest: () => request,
       }),
+      getHandler: () => jest.fn(),
+      getClass: () => jest.fn(),
     } as unknown as ExecutionContext;
   };
 
@@ -89,8 +96,17 @@ describe('JwtAuthGuard', () => {
       updatePassword: jest.fn(),
     };
 
+    reflector = {
+      getAllAndOverride: jest.fn().mockReturnValue(false),
+    } as unknown as jest.Mocked<Reflector>;
+
     authCookieService = new AuthCookieService(configService);
-    guard = new JwtAuthGuard(tokenService, userRepository, authCookieService);
+    guard = new JwtAuthGuard(
+      tokenService,
+      userRepository,
+      authCookieService,
+      reflector,
+    );
   });
 
   it('should be defined', () => {
@@ -106,6 +122,7 @@ describe('JwtAuthGuard', () => {
       tokenService,
       userRepository,
       mockAuthCookieService,
+      reflector,
     );
     const context = mockExecutionContext(undefined, {
       access_token: 'valid.jwt.token',
@@ -394,6 +411,148 @@ describe('JwtAuthGuard', () => {
       await expect(guard.canActivate(context)).rejects.toThrow(
         new UnauthorizedException('Invalid or expired token'),
       );
+    });
+  });
+
+  describe('Default-Deny and Public Routes Support', () => {
+    beforeEach(() => {
+      reflector = {
+        getAllAndOverride: jest.fn(),
+      } as unknown as jest.Mocked<Reflector>;
+    });
+
+    it('allows access on a public route without a token', async () => {
+      reflector.getAllAndOverride.mockReturnValue(true);
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(undefined, {});
+
+      const result = await guardWithReflector.canActivate(context);
+      expect(result).toBe(true);
+      expect(tokenService.verifyAccessToken).not.toHaveBeenCalled();
+      expect(userRepository.findById).not.toHaveBeenCalled();
+    });
+
+    it('allows access on a public route even when an invalid token is provided', async () => {
+      reflector.getAllAndOverride.mockReturnValue(true);
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(undefined, {
+        access_token: 'invalid-token',
+      });
+
+      const result = await guardWithReflector.canActivate(context);
+      expect(result).toBe(true);
+      expect(tokenService.verifyAccessToken).not.toHaveBeenCalled();
+      expect(userRepository.findById).not.toHaveBeenCalled();
+    });
+
+    it('denies access with 401 on a protected route without a token', async () => {
+      reflector.getAllAndOverride.mockReturnValue(false);
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(undefined, {});
+
+      await expect(guardWithReflector.canActivate(context)).rejects.toThrow(
+        new UnauthorizedException('Authentication token is missing'),
+      );
+    });
+
+    it('denies access with 401 on a protected route with an invalid token', async () => {
+      reflector.getAllAndOverride.mockReturnValue(false);
+      tokenService.verifyAccessToken.mockRejectedValue(
+        new InvalidTokenError('Invalid token signature'),
+      );
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(undefined, {
+        access_token: 'invalid.signature.token',
+      });
+
+      await expect(guardWithReflector.canActivate(context)).rejects.toThrow(
+        new UnauthorizedException('Invalid or expired token'),
+      );
+    });
+
+    it('prevents duplicate authentication and user lookup when already authenticated', async () => {
+      reflector.getAllAndOverride.mockReturnValue(false);
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(
+        undefined,
+        { access_token: 'valid.jwt.token' },
+        { [AUTH_COMPLETED_KEY]: true },
+      );
+
+      const result = await guardWithReflector.canActivate(context);
+      expect(result).toBe(true);
+      expect(tokenService.verifyAccessToken).not.toHaveBeenCalled();
+      expect(userRepository.findById).not.toHaveBeenCalled();
+    });
+
+    it('sets AUTH_COMPLETED_KEY symbol on request after successful authentication', async () => {
+      reflector.getAllAndOverride.mockReturnValue(false);
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(undefined, {
+        access_token: 'valid.jwt.token',
+      });
+      const request = context.switchToHttp().getRequest<any>();
+
+      const result = await guardWithReflector.canActivate(context);
+      expect(result).toBe(true);
+      expect(request[AUTH_COMPLETED_KEY]).toBe(true);
+      expect(request.user).toBeDefined();
+      expect(request.user.id).toBe('user-uuid-123');
+    });
+
+    it('executing guard twice sequentially performs token verification and DB lookup only once', async () => {
+      reflector.getAllAndOverride.mockReturnValue(false);
+      const guardWithReflector = new JwtAuthGuard(
+        tokenService,
+        userRepository,
+        authCookieService,
+        reflector,
+      );
+      const context = mockExecutionContext(undefined, {
+        access_token: 'valid.jwt.token',
+      });
+
+      // First execution (e.g. global guard)
+      const firstResult = await guardWithReflector.canActivate(context);
+      expect(firstResult).toBe(true);
+      expect(tokenService.verifyAccessToken).toHaveBeenCalledTimes(1);
+      expect(userRepository.findById).toHaveBeenCalledTimes(1);
+
+      // Second execution on same request (e.g. controller or method guard)
+      const secondResult = await guardWithReflector.canActivate(context);
+      expect(secondResult).toBe(true);
+      expect(tokenService.verifyAccessToken).toHaveBeenCalledTimes(1);
+      expect(userRepository.findById).toHaveBeenCalledTimes(1);
     });
   });
 });

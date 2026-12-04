@@ -72,6 +72,12 @@ export const WorkerProfileOverview: React.FC<WorkerProfileOverviewProps> = ({
   // Ref tracking in-flight avatar fetch operations to prevent race conditions.
   const avatarFetchIdRef = useRef<number>(0);
 
+  // Ref tracking the last seen avatarUrl and avatarVersion props to detect account, URL, or session transitions.
+  const previousAvatarUrlPropRef = useRef<string | null | undefined>(avatarUrl);
+  const previousAvatarVersionPropRef = useRef<string | number | undefined>(
+    avatarVersion,
+  );
+
   const removing = isRemovingAvatar || localIsRemovingAvatar;
   const isRemoved =
     removedAvatarUrl !== null && removedAvatarUrl === (avatarUrl ?? "");
@@ -80,6 +86,17 @@ export const WorkerProfileOverview: React.FC<WorkerProfileOverviewProps> = ({
 
   useEffect(() => {
     let isMounted = true;
+    const abortController = new AbortController();
+
+    if (
+      previousAvatarUrlPropRef.current !== avatarUrl ||
+      previousAvatarVersionPropRef.current !== avatarVersion
+    ) {
+      previousAvatarUrlPropRef.current = avatarUrl;
+      previousAvatarVersionPropRef.current = avatarVersion;
+      setRemovedAvatarUrl(null);
+      setAvatarObjectUrl(null);
+    }
 
     const loadAvatar = async () => {
       if (!avatarUrl || avatarUrl.trim() === "") {
@@ -93,7 +110,11 @@ export const WorkerProfileOverview: React.FC<WorkerProfileOverviewProps> = ({
       const fetchId = ++avatarFetchIdRef.current;
 
       try {
-        const blob = await fetchWorkerAvatarBlob(avatarVersion);
+        const blob = await fetchWorkerAvatarBlob(
+          avatarVersion,
+          abortController.signal,
+        );
+        if (abortController.signal.aborted) return;
         if (!isMounted || fetchId !== avatarFetchIdRef.current) return;
 
         if (blob) {
@@ -112,6 +133,7 @@ export const WorkerProfileOverview: React.FC<WorkerProfileOverviewProps> = ({
           setIsLoadingAvatar(false);
         }
       } catch {
+        if (abortController.signal.aborted) return;
         if (isMounted && fetchId === avatarFetchIdRef.current) {
           setAvatarObjectUrl(null);
           setIsLoadingAvatar(false);
@@ -122,10 +144,11 @@ export const WorkerProfileOverview: React.FC<WorkerProfileOverviewProps> = ({
     void loadAvatar();
 
     return () => {
-      // Only cancel the in-flight async operation.
+      // Cancel the in-flight async operation and abort request.
       // Never revoke the currently displayed object URL here — that is
       // handled by onLoad (replacement) and the unmount effect (teardown).
       isMounted = false;
+      abortController.abort();
     };
   }, [avatarUrl, avatarVersion]);
 

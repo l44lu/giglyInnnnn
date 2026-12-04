@@ -5,6 +5,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { IUserRepository } from '../../../../domain/repositories/user.repository.interface';
+import { IAdminUserManagementRepository } from '../../../../domain/repositories/admin-user-management.repository.interface';
+import { AdminActionType } from '../../../../domain/enums/admin-action-type.enum';
 import { ChangeAdminUserRoleInputDto } from '../../../dto/admin-user-management/change-admin-user-role-input.dto';
 import { AdminUserResponseDto } from '../../../dto/admin-user-management/admin-user.response.dto';
 import { AdminUserMapper } from '../../../mappers/admin-user-management.mapper';
@@ -15,6 +17,8 @@ export class ChangeAdminUserRoleUseCase implements IChangeAdminUserRoleUseCase {
   constructor(
     @Inject(IUserRepository)
     private readonly userRepository: IUserRepository,
+    @Inject(IAdminUserManagementRepository)
+    private readonly adminUserManagementRepository: IAdminUserManagementRepository,
   ) {}
 
   async execute(
@@ -22,28 +26,45 @@ export class ChangeAdminUserRoleUseCase implements IChangeAdminUserRoleUseCase {
     data: ChangeAdminUserRoleInputDto,
     currentAdminId: string,
   ): Promise<AdminUserResponseDto> {
-    // Prevent self-role changes
+    // 1. Enforce authenticated admin identity
+    if (!currentAdminId || !currentAdminId.trim()) {
+      throw new ForbiddenException('Authenticated admin ID is required');
+    }
+
+    // 2. Prevent self-role changes
     if (currentAdminId === userId) {
       throw new ForbiddenException('Admins cannot change their own role');
     }
 
-    // Find the target user
+    // 3. Find the target user
     const user = await this.userRepository.findById(userId);
     if (!user) {
       throw new NotFoundException('User not found');
     }
 
-    // No-op check: if user already has the requested role, return unchanged without updating repository
+    // 4. No-op check: if user already has the requested role, return unchanged without updating or auditing
     if (user.role === data.role) {
       return AdminUserMapper.toResponseDto(user);
     }
 
-    // Persist ONLY the role change
-    const updatedUser = await this.userRepository.update(userId, {
-      role: data.role,
-    });
+    // 5. Persist the role change, revoke active refresh tokens, and record AdminAction atomically
+    const updatedUser =
+      await this.adminUserManagementRepository.executeUserMutation({
+        targetUserId: userId,
+        userUpdate: { role: data.role },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: currentAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: user.role,
+            newRole: data.role,
+          }),
+        },
+      });
 
-    // Map to response DTO
+    // 6. Map to response DTO
     return AdminUserMapper.toResponseDto(updatedUser);
   }
 }

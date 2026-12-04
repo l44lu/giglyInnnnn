@@ -89,8 +89,10 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('should reject login for existing email with wrong password with 401', async () => {
-      // Use existing admin user email from DB
-      const existingUser = await prismaService.user.findFirst();
+      // Use deterministic admin user email from DB fixture
+      const existingUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
+      });
       if (existingUser) {
         const res = await request(httpServer).post('/auth/login').send({
           email: existingUser.email,
@@ -130,8 +132,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('should successfully authenticate real ADMIN user from database via access_token cookie', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
 
@@ -159,12 +161,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('should successfully authenticate real WORKER user from database via access_token cookie', async () => {
-      const workerUser = await prismaService.user.findFirst({
-        where: {
-          role: { code: Role.WORKER },
-          isActive: true,
-          isBlocked: false,
-        },
+      const workerUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
 
@@ -190,12 +188,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('should successfully authenticate real RECRUITER user from database via access_token cookie', async () => {
-      const recruiterUser = await prismaService.user.findFirst({
-        where: {
-          role: { code: Role.RECRUITER },
-          isActive: true,
-          isBlocked: false,
-        },
+      const recruiterUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-recruiter@gigly.test' },
         include: { role: true },
       });
 
@@ -223,8 +217,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
 
   describe('PHASE 10: Cryptographic Tampering Verification', () => {
     it('should reject when a WORKER modifies JWT payload to ADMIN without signature', async () => {
-      const workerUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.WORKER } },
+      const workerUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
       });
 
       if (workerUser) {
@@ -1424,7 +1418,9 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
 
     it('E2E TEST 1: sends 5 invalid login attempts from same IP and all return 401 (normal auth failure preserved below limit)', async () => {
       const clientIp = '198.51.100.101';
-      const existingUser = await prismaService.user.findFirst();
+      const existingUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
+      });
       const testEmail = existingUser?.email || phase16Email;
 
       for (let i = 1; i <= 5; i++) {
@@ -1442,7 +1438,9 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
 
     it('E2E TEST 2: rejects 6th login request from same IP with 429 Too Many Requests (rate-limit response from guard, not use-case)', async () => {
       const clientIp = '198.51.100.102';
-      const existingUser = await prismaService.user.findFirst();
+      const existingUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
+      });
       const testEmail = existingUser?.email || phase16Email;
 
       // Exhaust 5 requests
@@ -1690,7 +1688,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('JWT HARDENING (TEST 1): valid token signed with configured secret, HS256, issuer, and audience authenticates successfully', async () => {
-      const user = await prismaService.user.findFirst({
+      const user = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(user).toBeDefined();
@@ -1715,7 +1714,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('JWT HARDENING (TEST 2): token signed with mismatched issuer is rejected with 401', async () => {
-      const user = await prismaService.user.findFirst({
+      const user = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(user).toBeDefined();
@@ -1738,7 +1738,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('JWT HARDENING (TEST 3): token signed with mismatched audience is rejected with 401', async () => {
-      const user = await prismaService.user.findFirst({
+      const user = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(user).toBeDefined();
@@ -1761,7 +1762,8 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('JWT HARDENING (TEST 4): token with unsupported algorithm "none" is rejected with 401', async () => {
-      const user = await prismaService.user.findFirst({
+      const user = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(user).toBeDefined();
@@ -1789,11 +1791,16 @@ describe('RBAC & Auth End-to-End Verification (e2e)', () => {
     });
 
     it('RBAC AUTHORIZATION (TEST 5): RolesGuard permits all allowed roles (ADMIN, WORKER, RECRUITER) on shared /auth/me', async () => {
+      const roleEmailMap: Record<string, string> = {
+        [Role.ADMIN]: 'e2e-admin@gigly.test',
+        [Role.WORKER]: 'e2e-worker@gigly.test',
+        [Role.RECRUITER]: 'e2e-recruiter@gigly.test',
+      };
       const roles = [Role.ADMIN, Role.WORKER, Role.RECRUITER];
 
       for (const role of roles) {
-        const user = await prismaService.user.findFirst({
-          where: { role: { code: role } },
+        const user = await prismaService.user.findUnique({
+          where: { email: roleEmailMap[role] },
           include: { role: true },
         });
         if (user) {

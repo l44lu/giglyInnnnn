@@ -38,6 +38,7 @@ import { LoginRateLimitGuard } from '../guards/login-rate-limit.guard';
 import { RefreshRateLimitGuard } from '../guards/refresh-rate-limit.guard';
 import { CurrentUser } from '../decorators/current-user.decorator';
 import { ResponseMessage } from '../decorators/response-message.decorator';
+import { Public } from '../decorators/public.decorator';
 import { AuthCookieService } from './services/auth-cookie.service';
 
 @Controller('auth')
@@ -66,18 +67,21 @@ export class AuthController {
     private readonly authCookieService: AuthCookieService,
   ) {}
 
+  @Public()
   @Post('register/send-otp')
   @UseGuards(OtpRateLimitGuard)
   async sendOtp(@Body() body: SendOtpInputDto) {
     return this.sendOtpUseCase.execute(body);
   }
 
+  @Public()
   @Post('register/verify-otp')
   @UseGuards(OtpRateLimitGuard)
   async verifyOtpAndRegister(@Body() body: VerifyOtpInputDto) {
     return this.verifyOtpAndRegisterUseCase.execute(body);
   }
 
+  @Public()
   @Post('login')
   @UseGuards(LoginRateLimitGuard)
   async login(
@@ -99,6 +103,7 @@ export class AuthController {
     };
   }
 
+  @Public()
   @Post('refresh')
   @UseGuards(RefreshRateLimitGuard)
   async refresh(
@@ -164,6 +169,7 @@ export class AuthController {
     return this.getMeUseCase.execute(userId);
   }
 
+  @Public()
   @Post('forgot-password')
   @UseGuards(OtpRateLimitGuard)
   @HttpCode(HttpStatus.OK)
@@ -171,6 +177,7 @@ export class AuthController {
     return this.forgotPasswordUseCase.execute(body);
   }
 
+  @Public()
   @Post('verify-reset-otp')
   @UseGuards(OtpRateLimitGuard)
   @HttpCode(HttpStatus.OK)
@@ -178,6 +185,7 @@ export class AuthController {
     return this.verifyPasswordResetOtpUseCase.execute(body);
   }
 
+  @Public()
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
   async resetPassword(@Body() body: ResetPasswordInputDto) {

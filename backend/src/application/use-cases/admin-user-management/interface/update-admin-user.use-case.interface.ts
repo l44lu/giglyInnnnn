@@ -5,6 +5,7 @@ export interface IUpdateAdminUserUseCase {
   execute(
     userId: string,
     data: UpdateAdminUserInputDto,
+    currentAdminId: string,
   ): Promise<AdminUserResponseDto>;
 }
 

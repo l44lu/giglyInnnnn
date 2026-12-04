@@ -10,6 +10,7 @@ import { Server } from 'http';
 import cookieParser from 'cookie-parser';
 import * as crypto from 'crypto';
 import { configureTrustProxy } from '../src/presentation/proxy/trust-proxy.config';
+import { AdminActionType } from '../src/domain/enums/admin-action-type.enum';
 
 describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () => {
   let app: INestApplication;
@@ -43,6 +44,7 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
 
   // Snapshots for invariant verification and defensive cleanup
   let initialUserCount: number;
+  let suiteStartedAt: Date;
   let initialUserStateMap: Map<
     string,
     {
@@ -94,6 +96,7 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
     httpServer = app.getHttpServer() as Server;
 
     // Snapshot existing database state
+    suiteStartedAt = new Date();
     const allUsers = await prismaService.user.findMany({
       include: { role: true },
     });
@@ -110,14 +113,12 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
       });
     }
 
-    const foundAdmin = allUsers.find(
-      (u) => u.role.code === Role.ADMIN && u.isActive && !u.isBlocked,
-    );
+    const foundAdmin = allUsers.find((u) => u.email === 'e2e-admin@gigly.test');
     const foundWorker = allUsers.find(
-      (u) => u.role.code === Role.WORKER && u.isActive && !u.isBlocked,
+      (u) => u.email === 'e2e-worker@gigly.test',
     );
     const foundRecruiter = allUsers.find(
-      (u) => u.role.code === Role.RECRUITER && u.isActive && !u.isBlocked,
+      (u) => u.email === 'e2e-recruiter@gigly.test',
     );
 
     expect(foundAdmin).toBeDefined();
@@ -131,22 +132,31 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
 
   afterAll(async () => {
     // Definitive safety restoration: ensure every single user has their exact original state restored
-    if (initialUserStateMap && prismaService) {
-      for (const [userId, originalState] of initialUserStateMap.entries()) {
-        await prismaService.user.update({
-          where: { id: userId },
-          data: {
-            isBlocked: originalState.isBlocked,
-            isActive: originalState.isActive,
-            role: {
-              connect: { code: originalState.role },
-            },
+    try {
+      if (initialUserStateMap && prismaService) {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            createdAt: { gte: suiteStartedAt },
+            adminId: adminUser?.id,
           },
         });
+        for (const [userId, originalState] of initialUserStateMap.entries()) {
+          await prismaService.user.update({
+            where: { id: userId },
+            data: {
+              isBlocked: originalState.isBlocked,
+              isActive: originalState.isActive,
+              role: {
+                connect: { code: originalState.role },
+              },
+            },
+          });
+        }
       }
-    }
-    if (app) {
-      await app.close();
+    } finally {
+      if (app) {
+        await app.close();
+      }
     }
   });
 
@@ -313,9 +323,10 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
   });
 
   describe('4. REFRESH TOKEN REVOCATION & SESSION INVALIDATION', () => {
-    it('revokes all active refresh tokens when user is blocked, rejecting subsequent refresh attempts', async () => {
+    it('revokes all active refresh tokens when user is blocked, rejects subsequent refresh attempts, and persists USER_BLOCKED audit', async () => {
       const adminCookie = createAuthCookie(adminUser);
       const targetId = workerUser.id;
+      const testStartedAt = new Date();
 
       // 1. Establish an active refresh token session for the target worker in PostgreSQL
       const rawRefreshToken = jwtService.sign(
@@ -370,7 +381,7 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
           .send({ isBlocked: true });
         expect(blockRes.status).toBe(200);
 
-        // 4. Directly verify PostgreSQL: all refresh tokens for target user now have revokedAt !== null
+        // 4. Directly verify PostgreSQL: all refresh tokens for target user now have revokedAt !== null and ADMIN_REVOKED reason
         const activeTokensCount = await prismaService.refreshToken.count({
           where: {
             userId: targetId,
@@ -379,6 +390,28 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
         });
         expect(activeTokensCount).toBe(0);
 
+        const adminRevokedCount = await prismaService.refreshToken.count({
+          where: {
+            userId: targetId,
+            revokedReason: 'ADMIN_REVOKED',
+          },
+        });
+        expect(adminRevokedCount).toBeGreaterThanOrEqual(1);
+
+        // Verify USER_BLOCKED AdminAction record persisted
+        const actions = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actions).toHaveLength(1);
+        expect(actions[0].adminId).toBe(adminUser.id);
+        expect(actions[0].actionType).toBe(AdminActionType.USER_BLOCKED);
+        expect(actions[0].notes).toBe(
+          JSON.stringify({ previousIsBlocked: false, newIsBlocked: true }),
+        );
+
         // 5. After block: attempting to refresh with the token must fail with 401 Unauthorized
         const postBlockRefreshRes = await request(httpServer)
           .post('/auth/refresh')
@@ -386,6 +419,12 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
 
         expect(postBlockRefreshRes.status).toBe(401);
       } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
         // Cleanup created refresh tokens for this test
         await prismaService.refreshToken.deleteMany({
           where: { userId: targetId },
@@ -453,14 +492,36 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
   });
 
   describe('6. REAL UNBLOCK OPERATION & POSTGRESQL VERIFICATION', () => {
-    it('unblocks a blocked user and preserves isActive and profile attributes', async () => {
+    it('unblocks a blocked user, preserves isActive and active refresh sessions, and persists USER_UNBLOCKED audit', async () => {
       const adminCookie = createAuthCookie(adminUser);
       const targetId = workerUser.id;
+      const testStartedAt = new Date();
 
       // Temporarily block the user first
       await prismaService.user.update({
         where: { id: targetId },
         data: { isBlocked: true },
+      });
+
+      const activeToken = await prismaService.refreshToken.create({
+        data: {
+          tokenHash: crypto
+            .createHash('sha256')
+            .update(
+              jwtService.sign(
+                { sub: targetId },
+                {
+                  secret: configService.get<string>('JWT_REFRESH_SECRET'),
+                  expiresIn: '7d',
+                },
+              ),
+            )
+            .digest('hex'),
+          userId: targetId,
+          sessionId: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          revokedAt: null,
+        },
       });
 
       try {
@@ -485,7 +546,37 @@ describe('Admin User Block/Unblock PATCH /admin/users/:userId/block (e2e)', () =
         expect(dbUser!.isBlocked).toBe(false);
         expect(dbUser!.isActive).toBe(true);
         expect(dbUser!.role.code).toBe(Role.WORKER);
+
+        // Unblock must NOT revoke sessions
+        const dbToken = await prismaService.refreshToken.findUnique({
+          where: { id: activeToken.id },
+        });
+        expect(dbToken!.revokedAt).toBeNull();
+        expect(dbToken!.revokedReason).toBeNull();
+
+        // Verify USER_UNBLOCKED AdminAction record persisted
+        const actions = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actions).toHaveLength(1);
+        expect(actions[0].adminId).toBe(adminUser.id);
+        expect(actions[0].actionType).toBe(AdminActionType.USER_UNBLOCKED);
+        expect(actions[0].notes).toBe(
+          JSON.stringify({ previousIsBlocked: true, newIsBlocked: false }),
+        );
       } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        await prismaService.refreshToken.deleteMany({
+          where: { id: activeToken.id },
+        });
         await prismaService.user.update({
           where: { id: targetId },
           data: { isBlocked: false },

@@ -17,7 +17,10 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json --runInBand",
+    "test:e2e:security": "jest --config ./test/jest-e2e.json test/admin-role-change.e2e-spec.ts test/admin-block-unblock.e2e-spec.ts test/admin-deactivate.e2e-spec.ts test/admin-users.e2e-spec.ts test/job-posting.e2e-spec.ts test/app.e2e-spec.ts --runInBand",
+    "test:e2e:seed": "ts-node test/fixtures/seed-e2e-fixtures.ts",
+    "test:e2e:migrate": "ts-node test/helpers/migrate-e2e.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1136.0",

@@ -1,14 +1,15 @@
 import { NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DeactivateAdminUserUseCase } from './deactivate-admin-user.use-case';
 import { IUserRepository } from '../../../../domain/repositories/user.repository.interface';
-import { IRefreshTokenRepository } from '../../../../domain/repositories/refresh-token.repository.interface';
+import { IAdminUserManagementRepository } from '../../../../domain/repositories/admin-user-management.repository.interface';
+import { AdminActionType } from '../../../../domain/enums/admin-action-type.enum';
 import { UserEntities, Role } from '../../../../domain/entities/user.entities';
 import { AdminUserResponseDto } from '../../../dto/admin-user-management/admin-user.response.dto';
 
 describe('DeactivateAdminUserUseCase', () => {
   let useCase: DeactivateAdminUserUseCase;
   let userRepository: jest.Mocked<IUserRepository>;
-  let refreshTokenRepository: jest.Mocked<IRefreshTokenRepository>;
+  let adminUserManagementRepository: jest.Mocked<IAdminUserManagementRepository>;
 
   const callingAdminId = 'calling-admin-uuid-1';
   const targetUserId = 'target-user-uuid-2';
@@ -43,27 +44,18 @@ describe('DeactivateAdminUserUseCase', () => {
       updatePassword: jest.fn(),
     };
 
-    refreshTokenRepository = {
-      findById: jest.fn(),
-      findAll: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
-      delete: jest.fn(),
-      findByTokenHash: jest.fn(),
-      deleteByTokenHash: jest.fn(),
-      rotate: jest.fn(),
-      revokeSession: jest.fn().mockResolvedValue(undefined),
-      revokeAllForUser: jest.fn().mockResolvedValue(undefined),
+    adminUserManagementRepository = {
+      executeUserMutation: jest.fn(),
     };
 
     useCase = new DeactivateAdminUserUseCase(
       userRepository,
-      refreshTokenRepository,
+      adminUserManagementRepository,
     );
   });
 
   describe('1. Successful Deactivation Operations', () => {
-    it('1. should deactivate a WORKER user successfully and revoke refresh tokens', async () => {
+    it('1. should deactivate a WORKER user atomically with session revocation and USER_DEACTIVATED audit', async () => {
       const worker = createBaseUser({
         role: Role.WORKER,
         isActive: true,
@@ -74,18 +66,29 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isActive: false,
-      });
-      expect(refreshTokenRepository.revokeAllForUser).toHaveBeenCalledWith(
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
         targetUserId,
-        'ADMIN_REVOKED',
-      );
+        userUpdate: { isActive: false },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_DEACTIVATED,
+          notes: JSON.stringify({
+            previousIsActive: true,
+            newIsActive: false,
+          }),
+        },
+      });
       expect(userRepository.delete).not.toHaveBeenCalled();
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.id).toBe(targetUserId);
@@ -93,7 +96,7 @@ describe('DeactivateAdminUserUseCase', () => {
       expect(result.isActive).toBe(false);
     });
 
-    it('2. should deactivate a RECRUITER user successfully and revoke refresh tokens', async () => {
+    it('2. should deactivate a RECRUITER user atomically with session revocation and USER_DEACTIVATED audit', async () => {
       const recruiter = createBaseUser({
         role: Role.RECRUITER,
         isActive: true,
@@ -104,18 +107,29 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(recruiter);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isActive: false,
-      });
-      expect(refreshTokenRepository.revokeAllForUser).toHaveBeenCalledWith(
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
         targetUserId,
-        'ADMIN_REVOKED',
-      );
+        userUpdate: { isActive: false },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_DEACTIVATED,
+          notes: JSON.stringify({
+            previousIsActive: true,
+            newIsActive: false,
+          }),
+        },
+      });
       expect(result.role).toBe(Role.RECRUITER);
       expect(result.isActive).toBe(false);
     });
@@ -133,18 +147,29 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(targetAdmin);
-      userRepository.update.mockResolvedValueOnce(updatedAdmin);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedAdmin,
+      );
 
       const result = await useCase.execute(anotherAdminId, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(anotherAdminId);
-      expect(userRepository.update).toHaveBeenCalledWith(anotherAdminId, {
-        isActive: false,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId: anotherAdminId,
+        userUpdate: { isActive: false },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_DEACTIVATED,
+          notes: JSON.stringify({
+            previousIsActive: true,
+            newIsActive: false,
+          }),
+        },
       });
-      expect(refreshTokenRepository.revokeAllForUser).toHaveBeenCalledWith(
-        anotherAdminId,
-        'ADMIN_REVOKED',
-      );
       expect(result.id).toBe(anotherAdminId);
       expect(result.role).toBe(Role.ADMIN);
       expect(result.isActive).toBe(false);
@@ -162,8 +187,9 @@ describe('DeactivateAdminUserUseCase', () => {
       ).rejects.toThrow('Admins cannot deactivate their own account');
 
       expect(userRepository.findById).not.toHaveBeenCalled();
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
     it('6. should throw ForbiddenException if currentAdminId is missing or empty', async () => {
@@ -176,8 +202,9 @@ describe('DeactivateAdminUserUseCase', () => {
       );
 
       expect(userRepository.findById).not.toHaveBeenCalled();
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -193,8 +220,9 @@ describe('DeactivateAdminUserUseCase', () => {
         useCase.execute('non-existent-user-id', callingAdminId),
       ).rejects.toThrow('User not found');
 
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
     it('16. should propagate unexpected repository errors from findById', async () => {
@@ -206,42 +234,26 @@ describe('DeactivateAdminUserUseCase', () => {
         useCase.execute(targetUserId, callingAdminId),
       ).rejects.toThrow('Database read failure');
 
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
-    it('16. should propagate unexpected repository errors from update', async () => {
+    it('17. should propagate unexpected repository errors from executeUserMutation', async () => {
       const user = createBaseUser({ isActive: true });
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockRejectedValueOnce(
-        new Error('Database write constraint error'),
+      adminUserManagementRepository.executeUserMutation.mockRejectedValueOnce(
+        new Error('Transactional deactivate/audit failure'),
       );
 
       await expect(
         useCase.execute(targetUserId, callingAdminId),
-      ).rejects.toThrow('Database write constraint error');
-
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
-    });
-
-    it('17. should propagate unexpected repository errors from revokeAllForUser', async () => {
-      const user = createBaseUser({ isActive: true });
-      const updatedUser = createBaseUser({ isActive: false });
-
-      userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
-      refreshTokenRepository.revokeAllForUser.mockRejectedValueOnce(
-        new Error('Session revocation failure'),
-      );
-
-      await expect(
-        useCase.execute(targetUserId, callingAdminId),
-      ).rejects.toThrow('Session revocation failure');
+      ).rejects.toThrow('Transactional deactivate/audit failure');
     });
   });
 
   describe('4. No-Op Idempotency for Already-Inactive Users', () => {
-    it('9 & 10. should return existing user as no-op without calling update or revokeAllForUser when already inactive', async () => {
+    it('9 & 10. should return existing user as no-op without calling executeUserMutation when already inactive', async () => {
       const alreadyInactiveUser = createBaseUser({
         isActive: false,
       });
@@ -251,8 +263,9 @@ describe('DeactivateAdminUserUseCase', () => {
       const result = await useCase.execute(targetUserId, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
       expect(userRepository.delete).not.toHaveBeenCalled();
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.isActive).toBe(false);
@@ -260,19 +273,26 @@ describe('DeactivateAdminUserUseCase', () => {
   });
 
   describe('5. Data Protection, Attribute Preservation & Safe Response', () => {
-    it('7. should pass ONLY isActive: false to repository update', async () => {
+    it('7. should pass ONLY isActive: false in userUpdate and sanitized notes in audit', async () => {
       const user = createBaseUser({ isActive: true });
       const updatedUser = createBaseUser({ isActive: false });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       await useCase.execute(targetUserId, callingAdminId);
 
-      expect(userRepository.update).toHaveBeenCalledTimes(1);
-      const updatePayload = userRepository.update.mock.calls[0][1];
-      expect(updatePayload).toEqual({ isActive: false });
-      expect(Object.keys(updatePayload)).toEqual(['isActive']);
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledTimes(1);
+      const callArg =
+        adminUserManagementRepository.executeUserMutation.mock.calls[0][0];
+      expect(callArg.userUpdate).toEqual({ isActive: false });
+      expect(Object.keys(callArg.userUpdate)).toEqual(['isActive']);
+      expect(callArg.audit.notes).not.toContain(user.passWordHash);
+      expect(callArg.audit.notes).not.toContain(user.email);
     });
 
     it('11. should preserve role unchanged after deactivation', async () => {
@@ -283,7 +303,9 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
@@ -301,7 +323,9 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
@@ -320,7 +344,9 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
@@ -351,7 +377,9 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
@@ -368,7 +396,9 @@ describe('DeactivateAdminUserUseCase', () => {
       const updatedUser = createBaseUser({ isActive: false });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
@@ -383,7 +413,9 @@ describe('DeactivateAdminUserUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, callingAdminId);
 
@@ -402,12 +434,16 @@ describe('DeactivateAdminUserUseCase', () => {
       const updatedUser = createBaseUser({ isActive: false });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       await useCase.execute(targetUserId, callingAdminId);
 
       expect(userRepository.delete).not.toHaveBeenCalled();
-      expect(userRepository.update).toHaveBeenCalledTimes(1);
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledTimes(1);
     });
   });
 });

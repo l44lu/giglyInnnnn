@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
 import { useAuth } from "@/context";
 import {
@@ -63,9 +63,26 @@ export const WorkerProfile: React.FC = () => {
 
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [isRemovingAvatar, setIsRemovingAvatar] = useState(false);
-  const [avatarVersion, setAvatarVersionState] = useState<number | undefined>(
-    () => getAvatarVersion(),
-  );
+  const [avatarVersion, setAvatarVersionState] = useState<
+    string | number | undefined
+  >(() => getAvatarVersion());
+
+  useEffect(() => {
+    const handleVersionUpdate = (e: Event) => {
+      const customEvent = e as CustomEvent<string | number>;
+      setAvatarVersionState(customEvent.detail);
+    };
+    window.addEventListener(
+      "gigly:avatar-version-updated",
+      handleVersionUpdate,
+    );
+    return () => {
+      window.removeEventListener(
+        "gigly:avatar-version-updated",
+        handleVersionUpdate,
+      );
+    };
+  }, []);
 
   // Profile data states (saved baseline)
   const [profile, setProfile] = useState<WorkerProfileResponse | null>(null);
@@ -451,25 +468,60 @@ export const WorkerProfile: React.FC = () => {
     }
   };
 
-  // Load real WorkerProfile data, SkillCatalog, and WorkerSkills on mount or retry
+  // Track in-flight profile fetch generation to prevent stale responses from older accounts
+  const profileFetchIdRef = useRef<number>(0);
+
+  // Load real WorkerProfile data, SkillCatalog, and WorkerSkills on mount, retry, or user identity change
   useEffect(() => {
     let isMounted = true;
+    const abortController = new AbortController();
+    const fetchId = ++profileFetchIdRef.current;
 
     const fetchData = async () => {
+      // Reset profile, skills, and draft state immediately when user changes or is unavailable
+      setProfile(null);
+      setSavedSkills([]);
+      setIsEditingDetails(false);
+      setIsSavingDetails(false);
+      setDetailsError(null);
+      setProfileError(null);
+      setSkillsError(null);
+      setCustomFullName("");
+      setCustomPhone("");
+      setCustomLocation("");
+      setCustomBio("");
+      setCustomHeadline("");
+      setCustomResponseTimeHours("");
+      setCustomIsOpenToWork(true);
+      setDraftSkillIds([]);
+
+      if (!user?.id) {
+        setIsLoadingProfile(false);
+        setIsLoadingSkills(false);
+        return;
+      }
+
       setIsLoadingProfile(true);
       setIsLoadingSkills(true);
       setProfileError(null);
       setSkillsError(null);
 
       try {
+        // Dispatches getWorkerProfile() to load profile baseline
         const [profileData, catalogData, workerSkillsData] =
           await Promise.allSettled([
-            getWorkerProfile(),
-            getSkillCatalog(),
-            getWorkerSkills(),
+            getWorkerProfile(abortController.signal),
+            getSkillCatalog(abortController.signal),
+            getWorkerSkills(abortController.signal),
           ]);
 
-        if (!isMounted) return;
+        if (
+          !isMounted ||
+          abortController.signal.aborted ||
+          fetchId !== profileFetchIdRef.current
+        ) {
+          return;
+        }
 
         if (profileData.status === "fulfilled") {
           setProfile(profileData.value);
@@ -500,7 +552,11 @@ export const WorkerProfile: React.FC = () => {
           setSkillsError("Failed to load worker skills.");
         }
       } finally {
-        if (isMounted) {
+        if (
+          isMounted &&
+          !abortController.signal.aborted &&
+          fetchId === profileFetchIdRef.current
+        ) {
           setIsLoadingProfile(false);
           setIsLoadingSkills(false);
         }
@@ -511,8 +567,9 @@ export const WorkerProfile: React.FC = () => {
 
     return () => {
       isMounted = false;
+      abortController.abort();
     };
-  }, [retryCount]);
+  }, [user?.id, retryCount]);
 
   const handleRetry = () => {
     if (isLoadingProfile) return;

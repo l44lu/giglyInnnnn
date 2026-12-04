@@ -8,7 +8,9 @@ import { PrismaService } from '../src/infrastructure/prisma/prisma.service';
 import { Role } from '../src/domain/enums/role.enum';
 import { Server } from 'http';
 import cookieParser from 'cookie-parser';
+import * as crypto from 'crypto';
 import { configureTrustProxy } from '../src/presentation/proxy/trust-proxy.config';
+import { AdminActionType } from '../src/domain/enums/admin-action-type.enum';
 
 describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PATCH /admin/users/:userId (e2e)', () => {
   let app: INestApplication;
@@ -25,6 +27,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
   let originalLocation: string | null;
   let originalEmail: string;
   let initialUserCount: number;
+  let suiteStartedAt: Date;
+  let adminActorId: string;
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -48,9 +52,9 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     prismaService = app.get<PrismaService>(PrismaService);
     httpServer = app.getHttpServer() as Server;
 
-    // Load an existing real WORKER user to serve as the target for PATCH tests
-    const workerUser = await prismaService.user.findFirst({
-      where: { role: { code: Role.WORKER } },
+    // Load deterministic fixture WORKER user to serve as the target for PATCH tests
+    const workerUser = await prismaService.user.findUnique({
+      where: { email: 'e2e-worker@gigly.test' },
       include: { role: true },
     });
     expect(workerUser).toBeDefined();
@@ -63,24 +67,44 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     originalLocation = workerUser!.location;
     originalEmail = workerUser!.email;
     initialUserCount = await prismaService.user.count();
+    suiteStartedAt = new Date();
+    const adminUser = await prismaService.user.findUnique({
+      where: { email: 'e2e-admin@gigly.test' },
+    });
+    expect(adminUser).toBeDefined();
+    adminActorId = adminUser!.id;
   });
 
   afterAll(async () => {
     // Safety cleanup: ensure target user's original values are restored in database
-    if (targetUserId) {
-      await prismaService.user.update({
-        where: { id: targetUserId },
-        data: {
-          bio: originalBio,
-          firstName: originalFirstName,
-          lastName: originalLastName,
-          phone: originalPhone,
-          location: originalLocation,
-          email: originalEmail,
+    try {
+      await prismaService.adminAction.deleteMany({
+        where: {
+          createdAt: { gte: suiteStartedAt },
+          adminId: adminActorId,
         },
       });
+      await prismaService.refreshToken.deleteMany({
+        where: { userId: targetUserId },
+      });
+      if (targetUserId) {
+        await prismaService.user.update({
+          where: { id: targetUserId },
+          data: {
+            bio: originalBio,
+            firstName: originalFirstName,
+            lastName: originalLastName,
+            phone: originalPhone,
+            location: originalLocation,
+            email: originalEmail,
+          },
+        });
+      }
+    } finally {
+      if (app) {
+        await app.close();
+      }
     }
-    await app.close();
   });
 
   describe('1. UNAUTHENTICATED ACCESS', () => {
@@ -112,8 +136,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('2. WORKER ACCESS (RBAC Forbidden)', () => {
     it('GET /admin/users with real WORKER session -> 403 Forbidden', async () => {
-      const workerUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.WORKER } },
+      const workerUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(workerUser).toBeDefined();
@@ -137,8 +161,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     });
 
     it('GET /admin/users/:userId with real WORKER session -> 403 Forbidden', async () => {
-      const workerUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.WORKER } },
+      const workerUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(workerUser).toBeDefined();
@@ -164,12 +188,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('3. RECRUITER ACCESS (RBAC Forbidden)', () => {
     it('GET /admin/users with real RECRUITER session -> 403 Forbidden', async () => {
-      const recruiterUser = await prismaService.user.findFirst({
-        where: {
-          role: { code: Role.RECRUITER },
-          isActive: true,
-          isBlocked: false,
-        },
+      const recruiterUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-recruiter@gigly.test' },
         include: { role: true },
       });
       expect(recruiterUser).toBeDefined();
@@ -193,12 +213,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     });
 
     it('GET /admin/users/:userId with real RECRUITER session -> 403 Forbidden', async () => {
-      const recruiterUser = await prismaService.user.findFirst({
-        where: {
-          role: { code: Role.RECRUITER },
-          isActive: true,
-          isBlocked: false,
-        },
+      const recruiterUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-recruiter@gigly.test' },
         include: { role: true },
       });
       expect(recruiterUser).toBeDefined();
@@ -224,8 +240,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('4. ADMIN ACCESS: GET /admin/users', () => {
     it('GET /admin/users with real ADMIN session -> 200 OK with valid user list', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
@@ -296,8 +312,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('5. ADMIN ACCESS: GET /admin/users/:userId', () => {
     it('GET /admin/users/:userId for nonexistent ID -> 404 Not Found', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
@@ -320,14 +336,14 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     });
 
     it('GET /admin/users/:userId for existing user -> 200 OK with AdminUserResponseDto', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
 
-      const targetUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.WORKER } },
+      const targetUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(targetUser).toBeDefined();
@@ -367,8 +383,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('6. ADMIN ACCESS: PATCH /admin/users/:userId (Success & Restoration)', () => {
     it('PATCH /admin/users/:userId with real ADMIN session -> 200 OK, bio updated in DB, and restored', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
@@ -383,6 +399,7 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
       );
 
       const tempBio = `Verified E2E Bio ${Date.now()}`;
+      const testStartedAt = new Date();
 
       try {
         const res = await request(httpServer)
@@ -416,6 +433,12 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
         expect(dbUser).toBeDefined();
         expect(dbUser!.bio).toBe(tempBio);
       } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
         // Restore original bio in database
         await prismaService.user.update({
           where: { id: targetUserId },
@@ -428,6 +451,133 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
         });
         expect(restoredUser).toBeDefined();
         expect(restoredUser!.bio).toBe(originalBio);
+      }
+    });
+
+    it('PATCH /admin/users/:userId records USER_PROFILE_UPDATED with changed field names only, preserves refresh sessions, and skips audit on no-op', async () => {
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
+        include: { role: true },
+      });
+      expect(adminUser).toBeDefined();
+
+      const adminToken = jwtService.sign(
+        {
+          sub: adminUser!.id,
+          email: adminUser!.email,
+          role: adminUser!.role.code,
+        },
+        { secret: configService.get<string>('JWT_SECRET') },
+      );
+
+      const testStartedAt = new Date();
+      const tempEmail = `updated-e2e-${Date.now()}@gigly.test`;
+      const tempPhone = '+19995550199';
+      const tempBio = `Sensitive Bio Marker ${Date.now()}`;
+
+      const activeToken = await prismaService.refreshToken.create({
+        data: {
+          tokenHash: crypto
+            .createHash('sha256')
+            .update(`profile-update-session-${Date.now()}`)
+            .digest('hex'),
+          userId: targetUserId,
+          sessionId: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          revokedAt: null,
+        },
+      });
+
+      try {
+        const updateRes = await request(httpServer)
+          .patch(`/admin/users/${targetUserId}`)
+          .set('Cookie', [`access_token=${adminToken}`])
+          .send({
+            email: tempEmail,
+            phone: tempPhone,
+            bio: tempBio,
+            firstName: originalFirstName,
+          });
+
+        expect(updateRes.status).toBe(200);
+        expect(updateRes.body.email).toBe(tempEmail);
+        expect(updateRes.body.phone).toBe(tempPhone);
+        expect(updateRes.body.bio).toBe(tempBio);
+
+        // Verify PostgreSQL user update
+        const dbUser = await prismaService.user.findUnique({
+          where: { id: targetUserId },
+        });
+        expect(dbUser!.email).toBe(tempEmail);
+        expect(dbUser!.phone).toBe(tempPhone);
+        expect(dbUser!.bio).toBe(tempBio);
+
+        // Verify active refresh session was NOT revoked
+        const dbToken = await prismaService.refreshToken.findUnique({
+          where: { id: activeToken.id },
+        });
+        expect(dbToken!.revokedAt).toBeNull();
+        expect(dbToken!.revokedReason).toBeNull();
+
+        // Verify USER_PROFILE_UPDATED AdminAction row and sanitized notes
+        const actionsAfterUpdate = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actionsAfterUpdate).toHaveLength(1);
+        expect(actionsAfterUpdate[0].adminId).toBe(adminUser!.id);
+        expect(actionsAfterUpdate[0].targetUserId).toBe(targetUserId);
+        expect(actionsAfterUpdate[0].actionType).toBe(
+          AdminActionType.USER_PROFILE_UPDATED,
+        );
+        expect(actionsAfterUpdate[0].notes).toBe(
+          JSON.stringify({ changedFields: ['email', 'phone', 'bio'] }),
+        );
+        expect(actionsAfterUpdate[0].notes).not.toContain(tempEmail);
+        expect(actionsAfterUpdate[0].notes).not.toContain(tempPhone);
+        expect(actionsAfterUpdate[0].notes).not.toContain(tempBio);
+        expect(actionsAfterUpdate[0].notes).not.toContain(dbUser!.passwordHash);
+
+        // No-op update (identical values and empty payload) creates no additional AdminAction
+        const noopRes1 = await request(httpServer)
+          .patch(`/admin/users/${targetUserId}`)
+          .set('Cookie', [`access_token=${adminToken}`])
+          .send({ email: tempEmail, phone: tempPhone, bio: tempBio });
+        expect(noopRes1.status).toBe(200);
+
+        const noopRes2 = await request(httpServer)
+          .patch(`/admin/users/${targetUserId}`)
+          .set('Cookie', [`access_token=${adminToken}`])
+          .send({});
+        expect(noopRes2.status).toBe(200);
+
+        const actionsAfterNoop = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actionsAfterNoop).toHaveLength(1);
+      } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        await prismaService.refreshToken.deleteMany({
+          where: { id: activeToken.id },
+        });
+        await prismaService.user.update({
+          where: { id: targetUserId },
+          data: {
+            email: originalEmail,
+            phone: originalPhone,
+            bio: originalBio,
+          },
+        });
       }
     });
   });
@@ -448,8 +598,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     });
 
     it('PATCH /admin/users/:userId with real WORKER session -> 403 Forbidden (no DB mutation)', async () => {
-      const workerUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.WORKER } },
+      const workerUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-worker@gigly.test' },
         include: { role: true },
       });
       expect(workerUser).toBeDefined();
@@ -478,12 +628,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
     });
 
     it('PATCH /admin/users/:userId with real RECRUITER session -> 403 Forbidden (no DB mutation)', async () => {
-      const recruiterUser = await prismaService.user.findFirst({
-        where: {
-          role: { code: Role.RECRUITER },
-          isActive: true,
-          isBlocked: false,
-        },
+      const recruiterUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-recruiter@gigly.test' },
         include: { role: true },
       });
       expect(recruiterUser).toBeDefined();
@@ -514,8 +660,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('8. VALIDATION: PATCH /admin/users/:userId with invalid payload', () => {
     it('PATCH /admin/users/:userId with invalid email format -> 400 Bad Request (no DB mutation)', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
@@ -546,8 +692,8 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('9. UNKNOWN USER: PATCH /admin/users/:userId', () => {
     it('PATCH /admin/users/:userId for nonexistent ID -> 404 Not Found (no DB mutation)', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
@@ -573,16 +719,14 @@ describe('Admin User Management GET /admin/users, GET /admin/users/:userId & PAT
 
   describe('10. EMAIL CONFLICT: PATCH /admin/users/:userId', () => {
     it('PATCH /admin/users/:userId with existing email of another user -> 409 Conflict (no DB mutation)', async () => {
-      const adminUser = await prismaService.user.findFirst({
-        where: { role: { code: Role.ADMIN } },
+      const adminUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-admin@gigly.test' },
         include: { role: true },
       });
       expect(adminUser).toBeDefined();
 
-      const otherUser = await prismaService.user.findFirst({
-        where: {
-          id: { not: targetUserId },
-        },
+      const otherUser = await prismaService.user.findUnique({
+        where: { email: 'e2e-recruiter@gigly.test' },
       });
       expect(otherUser).toBeDefined();
 

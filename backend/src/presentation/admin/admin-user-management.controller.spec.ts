@@ -357,15 +357,20 @@ describe('AdminUserManagementController', () => {
       createdAt: new Date('2026-01-01T00:00:00.000Z'),
     });
 
-    it('should delegate to IUpdateAdminUserUseCase.execute(userId, dto) and return updated AdminUserResponseDto unchanged', async () => {
+    it('should delegate to IUpdateAdminUserUseCase.execute(userId, dto, currentAdminId) and return updated AdminUserResponseDto unchanged', async () => {
       updateAdminUserUseCase.execute.mockResolvedValue(updatedUserResponse);
 
-      const result = await controller.updateUser('user-uuid-1', updateDto);
+      const result = await controller.updateUser(
+        'user-uuid-1',
+        updateDto,
+        'acting-admin-uuid',
+      );
 
       expect(updateAdminUserUseCase.execute).toHaveBeenCalledTimes(1);
       expect(updateAdminUserUseCase.execute).toHaveBeenCalledWith(
         'user-uuid-1',
         updateDto,
+        'acting-admin-uuid',
       );
       expect(result).toBe(updatedUserResponse);
       expect(result.id).toBe('user-uuid-1');
@@ -379,11 +384,16 @@ describe('AdminUserManagementController', () => {
       );
 
       await expect(
-        controller.updateUser('nonexistent-uuid', updateDto),
+        controller.updateUser(
+          'nonexistent-uuid',
+          updateDto,
+          'acting-admin-uuid',
+        ),
       ).rejects.toThrow(NotFoundException);
       expect(updateAdminUserUseCase.execute).toHaveBeenCalledWith(
         'nonexistent-uuid',
         updateDto,
+        'acting-admin-uuid',
       );
     });
 
@@ -393,12 +403,23 @@ describe('AdminUserManagementController', () => {
       );
 
       await expect(
-        controller.updateUser('user-uuid-1', updateDto),
+        controller.updateUser('user-uuid-1', updateDto, 'acting-admin-uuid'),
       ).rejects.toThrow(ConflictException);
       expect(updateAdminUserUseCase.execute).toHaveBeenCalledWith(
         'user-uuid-1',
         updateDto,
+        'acting-admin-uuid',
       );
+    });
+
+    it('should propagate ForbiddenException when actor validation fails', async () => {
+      updateAdminUserUseCase.execute.mockRejectedValue(
+        new ForbiddenException('Authenticated admin ID is required'),
+      );
+
+      await expect(
+        controller.updateUser('user-uuid-1', updateDto, ''),
+      ).rejects.toThrow(ForbiddenException);
     });
 
     it('should propagate generic errors thrown by the use case', async () => {
@@ -406,7 +427,7 @@ describe('AdminUserManagementController', () => {
       updateAdminUserUseCase.execute.mockRejectedValue(error);
 
       await expect(
-        controller.updateUser('user-uuid-1', updateDto),
+        controller.updateUser('user-uuid-1', updateDto, 'acting-admin-uuid'),
       ).rejects.toThrow('Database failure');
     });
   });

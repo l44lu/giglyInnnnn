@@ -18,6 +18,7 @@ import { JwtAuthGuard } from '../guards/jwt-auth.guard';
 import { RolesGuard } from '../guards/roles.guard';
 import { Roles } from '../decorators/roles.decorator';
 import { CurrentUser } from '../decorators/current-user.decorator';
+import { Public } from '../decorators/public.decorator';
 import { Role } from '../../domain/enums/role.enum';
 import { IGetJobCategoriesUseCase } from '../../application/use-cases/job-posting/interface/get-job-categories.use-case.interface';
 import { ICreateDraftJobPostUseCase } from '../../application/use-cases/job-posting/interface/create-draft-job-post.use-case.interface';
@@ -101,6 +102,7 @@ export class JobPostingController {
     throw error;
   }
 
+  @Public()
   @Get('job-categories')
   async getJobCategories(): Promise<JobCategoryResponseDto[]> {
     try {

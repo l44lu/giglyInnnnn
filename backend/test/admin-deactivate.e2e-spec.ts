@@ -10,6 +10,7 @@ import { Server } from 'http';
 import cookieParser from 'cookie-parser';
 import * as crypto from 'crypto';
 import { configureTrustProxy } from '../src/presentation/proxy/trust-proxy.config';
+import { AdminActionType } from '../src/domain/enums/admin-action-type.enum';
 
 describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', () => {
   let app: INestApplication;
@@ -43,6 +44,7 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
 
   // Snapshots for invariant verification and defensive cleanup
   let initialUserCount: number;
+  let suiteStartedAt: Date;
   let initialUserStateMap: Map<
     string,
     {
@@ -94,6 +96,7 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
     httpServer = app.getHttpServer() as Server;
 
     // Snapshot existing database state
+    suiteStartedAt = new Date();
     const allUsers = await prismaService.user.findMany({
       include: { role: true },
     });
@@ -110,14 +113,12 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
       });
     }
 
-    const foundAdmin = allUsers.find(
-      (u) => u.role.code === Role.ADMIN && u.isActive && !u.isBlocked,
-    );
+    const foundAdmin = allUsers.find((u) => u.email === 'e2e-admin@gigly.test');
     const foundWorker = allUsers.find(
-      (u) => u.role.code === Role.WORKER && u.isActive && !u.isBlocked,
+      (u) => u.email === 'e2e-worker@gigly.test',
     );
     const foundRecruiter = allUsers.find(
-      (u) => u.role.code === Role.RECRUITER && u.isActive && !u.isBlocked,
+      (u) => u.email === 'e2e-recruiter@gigly.test',
     );
 
     expect(foundAdmin).toBeDefined();
@@ -131,22 +132,31 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
 
   afterAll(async () => {
     // Definitive safety restoration: ensure every single user has their exact original state restored
-    if (initialUserStateMap && prismaService) {
-      for (const [userId, originalState] of initialUserStateMap.entries()) {
-        await prismaService.user.update({
-          where: { id: userId },
-          data: {
-            isBlocked: originalState.isBlocked,
-            isActive: originalState.isActive,
-            role: {
-              connect: { code: originalState.role },
-            },
+    try {
+      if (initialUserStateMap && prismaService) {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            createdAt: { gte: suiteStartedAt },
+            adminId: adminUser?.id,
           },
         });
+        for (const [userId, originalState] of initialUserStateMap.entries()) {
+          await prismaService.user.update({
+            where: { id: userId },
+            data: {
+              isBlocked: originalState.isBlocked,
+              isActive: originalState.isActive,
+              role: {
+                connect: { code: originalState.role },
+              },
+            },
+          });
+        }
       }
-    }
-    if (app) {
-      await app.close();
+    } finally {
+      if (app) {
+        await app.close();
+      }
     }
   });
 
@@ -349,9 +359,10 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
   });
 
   describe('4. REFRESH TOKEN REVOCATION & SESSION INVALIDATION', () => {
-    it('revokes all active refresh tokens when user is deactivated, rejecting subsequent refresh attempts with 401', async () => {
+    it('revokes all active refresh tokens when user is deactivated, rejects subsequent refresh attempts with 401, and persists USER_DEACTIVATED audit', async () => {
       const adminCookie = createAuthCookie(adminUser);
       const targetId = workerUser.id;
+      const testStartedAt = new Date();
 
       // 1. Establish an active refresh token session for the target worker in PostgreSQL
       const rawRefreshToken = jwtService.sign(
@@ -405,7 +416,7 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
           .set('Cookie', [adminCookie]);
         expect(deactivateRes.status).toBe(200);
 
-        // 4. Directly verify PostgreSQL: all refresh tokens for target user now have revokedAt !== null
+        // 4. Directly verify PostgreSQL: all refresh tokens for target user now have revokedAt !== null and ADMIN_REVOKED reason
         const activeTokensCount = await prismaService.refreshToken.count({
           where: {
             userId: targetId,
@@ -414,6 +425,28 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
         });
         expect(activeTokensCount).toBe(0);
 
+        const adminRevokedCount = await prismaService.refreshToken.count({
+          where: {
+            userId: targetId,
+            revokedReason: 'ADMIN_REVOKED',
+          },
+        });
+        expect(adminRevokedCount).toBeGreaterThanOrEqual(1);
+
+        // Verify USER_DEACTIVATED AdminAction record persisted
+        const actions = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actions).toHaveLength(1);
+        expect(actions[0].adminId).toBe(adminUser.id);
+        expect(actions[0].actionType).toBe(AdminActionType.USER_DEACTIVATED);
+        expect(actions[0].notes).toBe(
+          JSON.stringify({ previousIsActive: true, newIsActive: false }),
+        );
+
         // 5. After deactivation: attempting to refresh with the token must fail with 401 Unauthorized
         const postDeactivateRefreshRes = await request(httpServer)
           .post('/auth/refresh')
@@ -421,6 +454,12 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
 
         expect(postDeactivateRefreshRes.status).toBe(401);
       } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
         // Cleanup created refresh tokens for this test
         await prismaService.refreshToken.deleteMany({
           where: { userId: targetId },
@@ -533,6 +572,46 @@ describe('Admin User Deactivation PATCH /admin/users/:userId/deactivate (e2e)', 
       // Report condition: If no inactive user exists in the current database,
       // record that repeated deactivation/no-op on an existing inactive account cannot be tested without manufacturing state.
       expect(inactiveUsers.length).toBe(0);
+    });
+
+    it('repeated deactivation on an already-deactivated user returns 200 without creating duplicate AdminAction records', async () => {
+      const adminCookie = createAuthCookie(adminUser);
+      const targetId = workerUser.id;
+      const testStartedAt = new Date();
+
+      try {
+        const firstRes = await request(httpServer)
+          .patch(`/admin/users/${targetId}/deactivate`)
+          .set('Cookie', [adminCookie]);
+        expect(firstRes.status).toBe(200);
+        expect(firstRes.body.isActive).toBe(false);
+
+        const secondRes = await request(httpServer)
+          .patch(`/admin/users/${targetId}/deactivate`)
+          .set('Cookie', [adminCookie]);
+        expect(secondRes.status).toBe(200);
+        expect(secondRes.body.isActive).toBe(false);
+
+        const actions = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actions).toHaveLength(1);
+        expect(actions[0].actionType).toBe(AdminActionType.USER_DEACTIVATED);
+      } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        await prismaService.user.update({
+          where: { id: targetId },
+          data: { isActive: true },
+        });
+      }
     });
   });
 

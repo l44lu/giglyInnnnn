@@ -1,4 +1,5 @@
 import { Module, NestModule, MiddlewareConsumer } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { JwtModule, JwtSignOptions } from '@nestjs/jwt';
 import { PrismaService } from './infrastructure/prisma/prisma.service';
 import { SecurityHeadersMiddleware } from './presentation/middleware/security-headers.middleware';
@@ -120,6 +121,8 @@ import { ISetAdminUserBlockStatusUseCase } from './application/use-cases/admin-u
 import { SetAdminUserBlockStatusUseCase } from './application/use-cases/admin-user-management/implementation/set-admin-user-block-status.use-case';
 import { IDeactivateAdminUserUseCase } from './application/use-cases/admin-user-management/interface/deactivate-admin-user.use-case.interface';
 import { DeactivateAdminUserUseCase } from './application/use-cases/admin-user-management/implementation/deactivate-admin-user.use-case';
+import { IAdminUserManagementRepository } from './domain/repositories/admin-user-management.repository.interface';
+import { PrismaAdminUserManagementRepository } from './infrastructure/repositories/prisma-admin-user-management.repository';
 import { IJobCategoryRepository } from './domain/repositories/job-category.repository.interface';
 import { PrismaJobCategoryRepository } from './infrastructure/repositories/prisma-job-category.repository';
 import { IJobPostRepository } from './domain/repositories/job-post.repository.interface';
@@ -410,6 +413,10 @@ import { JobDiscoveryController } from './presentation/job-discovery/job-discove
       useClass: DeactivateAdminUserUseCase,
     },
     {
+      provide: IAdminUserManagementRepository,
+      useClass: PrismaAdminUserManagementRepository,
+    },
+    {
       provide: IJobCategoryRepository,
       useClass: PrismaJobCategoryRepository,
     },
@@ -492,6 +499,14 @@ import { JobDiscoveryController } from './presentation/job-discovery/job-discove
     AuthCookieService,
     JwtAuthGuard,
     RolesGuard,
+    {
+      provide: APP_GUARD,
+      useExisting: JwtAuthGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useExisting: RolesGuard,
+    },
     PermissionsGuard,
     OtpRateLimitGuard,
     LoginRateLimitGuard,

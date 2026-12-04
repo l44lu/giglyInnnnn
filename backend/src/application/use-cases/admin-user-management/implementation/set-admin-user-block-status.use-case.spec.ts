@@ -1,14 +1,15 @@
 import { NotFoundException, ForbiddenException } from '@nestjs/common';
 import { SetAdminUserBlockStatusUseCase } from './set-admin-user-block-status.use-case';
 import { IUserRepository } from '../../../../domain/repositories/user.repository.interface';
-import { IRefreshTokenRepository } from '../../../../domain/repositories/refresh-token.repository.interface';
+import { IAdminUserManagementRepository } from '../../../../domain/repositories/admin-user-management.repository.interface';
+import { AdminActionType } from '../../../../domain/enums/admin-action-type.enum';
 import { UserEntities, Role } from '../../../../domain/entities/user.entities';
 import { AdminUserResponseDto } from '../../../dto/admin-user-management/admin-user.response.dto';
 
 describe('SetAdminUserBlockStatusUseCase', () => {
   let useCase: SetAdminUserBlockStatusUseCase;
   let userRepository: jest.Mocked<IUserRepository>;
-  let refreshTokenRepository: jest.Mocked<IRefreshTokenRepository>;
+  let adminUserManagementRepository: jest.Mocked<IAdminUserManagementRepository>;
 
   const callingAdminId = 'calling-admin-uuid-1';
   const targetUserId = 'target-user-uuid-2';
@@ -43,27 +44,18 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       updatePassword: jest.fn(),
     };
 
-    refreshTokenRepository = {
-      findById: jest.fn(),
-      findAll: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
-      delete: jest.fn(),
-      findByTokenHash: jest.fn(),
-      deleteByTokenHash: jest.fn(),
-      rotate: jest.fn(),
-      revokeSession: jest.fn().mockResolvedValue(undefined),
-      revokeAllForUser: jest.fn().mockResolvedValue(undefined),
+    adminUserManagementRepository = {
+      executeUserMutation: jest.fn(),
     };
 
     useCase = new SetAdminUserBlockStatusUseCase(
       userRepository,
-      refreshTokenRepository,
+      adminUserManagementRepository,
     );
   });
 
   describe('1. Block Operations', () => {
-    it('1. should block a WORKER user successfully and revoke refresh tokens', async () => {
+    it('1. should block a WORKER user atomically with session revocation and USER_BLOCKED audit', async () => {
       const worker = createBaseUser({
         role: Role.WORKER,
         isBlocked: false,
@@ -74,25 +66,36 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isBlocked: true,
-      });
-      expect(refreshTokenRepository.revokeAllForUser).toHaveBeenCalledWith(
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
         targetUserId,
-        'ADMIN_REVOKED',
-      );
+        userUpdate: { isBlocked: true },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_BLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: false,
+            newIsBlocked: true,
+          }),
+        },
+      });
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.id).toBe(targetUserId);
       expect(result.role).toBe(Role.WORKER);
       expect(result.isBlocked).toBe(true);
     });
 
-    it('2. should block a RECRUITER user successfully and revoke refresh tokens', async () => {
+    it('2. should block a RECRUITER user atomically with session revocation and USER_BLOCKED audit', async () => {
       const recruiter = createBaseUser({
         role: Role.RECRUITER,
         isBlocked: false,
@@ -103,18 +106,29 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(recruiter);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isBlocked: true,
-      });
-      expect(refreshTokenRepository.revokeAllForUser).toHaveBeenCalledWith(
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
         targetUserId,
-        'ADMIN_REVOKED',
-      );
+        userUpdate: { isBlocked: true },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_BLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: false,
+            newIsBlocked: true,
+          }),
+        },
+      });
       expect(result.role).toBe(Role.RECRUITER);
       expect(result.isBlocked).toBe(true);
     });
@@ -132,7 +146,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(targetAdmin);
-      userRepository.update.mockResolvedValueOnce(updatedAdmin);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedAdmin,
+      );
 
       const result = await useCase.execute(
         anotherAdminId,
@@ -141,13 +157,22 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       );
 
       expect(userRepository.findById).toHaveBeenCalledWith(anotherAdminId);
-      expect(userRepository.update).toHaveBeenCalledWith(anotherAdminId, {
-        isBlocked: true,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId: anotherAdminId,
+        userUpdate: { isBlocked: true },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_BLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: false,
+            newIsBlocked: true,
+          }),
+        },
       });
-      expect(refreshTokenRepository.revokeAllForUser).toHaveBeenCalledWith(
-        anotherAdminId,
-        'ADMIN_REVOKED',
-      );
       expect(result.id).toBe(anotherAdminId);
       expect(result.role).toBe(Role.ADMIN);
       expect(result.isBlocked).toBe(true);
@@ -155,7 +180,7 @@ describe('SetAdminUserBlockStatusUseCase', () => {
   });
 
   describe('2. Unblock Operations', () => {
-    it('4. should unblock a WORKER user successfully without revoking refresh tokens', async () => {
+    it('4. should unblock a WORKER user with USER_UNBLOCKED audit and without revoking refresh tokens', async () => {
       const blockedWorker = createBaseUser({
         role: Role.WORKER,
         isBlocked: true,
@@ -166,21 +191,33 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(blockedWorker);
-      userRepository.update.mockResolvedValueOnce(unblockedWorker);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        unblockedWorker,
+      );
 
       const result = await useCase.execute(targetUserId, false, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isBlocked: false,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { isBlocked: false },
+        revokeRefreshTokens: false,
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_UNBLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: true,
+            newIsBlocked: false,
+          }),
+        },
       });
-      // Revocation must NOT occur during unblock
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
       expect(result.isBlocked).toBe(false);
       expect(result.role).toBe(Role.WORKER);
     });
 
-    it('5. should unblock a RECRUITER user successfully without revoking refresh tokens', async () => {
+    it('5. should unblock a RECRUITER user with USER_UNBLOCKED audit and without revoking refresh tokens', async () => {
       const blockedRecruiter = createBaseUser({
         role: Role.RECRUITER,
         isBlocked: true,
@@ -191,15 +228,28 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(blockedRecruiter);
-      userRepository.update.mockResolvedValueOnce(unblockedRecruiter);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        unblockedRecruiter,
+      );
 
       const result = await useCase.execute(targetUserId, false, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isBlocked: false,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { isBlocked: false },
+        revokeRefreshTokens: false,
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_UNBLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: true,
+            newIsBlocked: false,
+          }),
+        },
       });
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
       expect(result.isBlocked).toBe(false);
       expect(result.role).toBe(Role.RECRUITER);
     });
@@ -215,7 +265,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(blockedUser);
-      userRepository.update.mockResolvedValueOnce(unblockedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        unblockedUser,
+      );
 
       const result = await useCase.execute(
         anotherAdminId,
@@ -223,8 +275,20 @@ describe('SetAdminUserBlockStatusUseCase', () => {
         callingAdminId,
       );
 
-      expect(userRepository.update).toHaveBeenCalledWith(anotherAdminId, {
-        isBlocked: false,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId: anotherAdminId,
+        userUpdate: { isBlocked: false },
+        revokeRefreshTokens: false,
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_UNBLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: true,
+            newIsBlocked: false,
+          }),
+        },
       });
       expect(result.isBlocked).toBe(false);
     });
@@ -241,8 +305,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       ).rejects.toThrow('Admins cannot block their own account');
 
       expect(userRepository.findById).not.toHaveBeenCalled();
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
     it('should throw ForbiddenException if currentAdminId is missing or empty', async () => {
@@ -255,13 +320,12 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       );
 
       expect(userRepository.findById).not.toHaveBeenCalled();
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
     it('should not prevent an admin from unblocking self if already in that state (no self-block forbidden)', async () => {
-      // The security rule is strictly: Admin cannot block themselves.
-      // An unblock request (isBlocked === false) for self should pass the self-check.
       const currentAdmin = createBaseUser({
         id: callingAdminId,
         role: Role.ADMIN,
@@ -276,9 +340,10 @@ describe('SetAdminUserBlockStatusUseCase', () => {
         callingAdminId,
       );
 
-      // Hit no-op since already unblocked
       expect(result.isBlocked).toBe(false);
-      expect(userRepository.update).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -294,8 +359,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
         useCase.execute('non-existent-user-id', true, callingAdminId),
       ).rejects.toThrow('User not found');
 
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
     it('19. should propagate unexpected repository errors from findById', async () => {
@@ -307,43 +373,26 @@ describe('SetAdminUserBlockStatusUseCase', () => {
         useCase.execute(targetUserId, true, callingAdminId),
       ).rejects.toThrow('PostgreSQL connection failure');
 
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
-    it('19. should propagate unexpected repository errors from update', async () => {
+    it('19. should propagate unexpected repository errors from executeUserMutation', async () => {
       const user = createBaseUser({ isBlocked: false });
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockRejectedValueOnce(
-        new Error('Database write constraint violation'),
+      adminUserManagementRepository.executeUserMutation.mockRejectedValueOnce(
+        new Error('Transactional block/audit failure'),
       );
 
       await expect(
         useCase.execute(targetUserId, true, callingAdminId),
-      ).rejects.toThrow('Database write constraint violation');
-
-      // Refresh tokens should not be revoked if the DB update failed
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
-    });
-
-    it('19. should propagate unexpected repository errors from revokeAllForUser', async () => {
-      const user = createBaseUser({ isBlocked: false });
-      const updatedUser = createBaseUser({ isBlocked: true });
-
-      userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
-      refreshTokenRepository.revokeAllForUser.mockRejectedValueOnce(
-        new Error('Redis/DB session revocation error'),
-      );
-
-      await expect(
-        useCase.execute(targetUserId, true, callingAdminId),
-      ).rejects.toThrow('Redis/DB session revocation error');
+      ).rejects.toThrow('Transactional block/audit failure');
     });
   });
 
   describe('5. No-Op Idempotency Handling', () => {
-    it('11. should return existing user as no-op when user is already blocked', async () => {
+    it('11. should return existing user as no-op when user is already blocked without mutation, revocation, or audit', async () => {
       const alreadyBlockedUser = createBaseUser({
         isBlocked: true,
       });
@@ -353,15 +402,14 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      // No repository update
-      expect(userRepository.update).not.toHaveBeenCalled();
-      // No duplicate refresh token revocation
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.isBlocked).toBe(true);
     });
 
-    it('12. should return existing user as no-op when user is already unblocked', async () => {
+    it('12. should return existing user as no-op when user is already unblocked without mutation or audit', async () => {
       const alreadyUnblockedUser = createBaseUser({
         isBlocked: false,
       });
@@ -371,28 +419,35 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       const result = await useCase.execute(targetUserId, false, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      // No repository update
-      expect(userRepository.update).not.toHaveBeenCalled();
-      expect(refreshTokenRepository.revokeAllForUser).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.isBlocked).toBe(false);
     });
   });
 
   describe('6. Account State Isolation & Data Protection', () => {
-    it('13. should pass ONLY isBlocked to repository update', async () => {
+    it('13. should pass ONLY isBlocked in userUpdate and sanitized audit notes', async () => {
       const user = createBaseUser({ isBlocked: false });
       const updatedUser = createBaseUser({ isBlocked: true });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       await useCase.execute(targetUserId, true, callingAdminId);
 
-      expect(userRepository.update).toHaveBeenCalledTimes(1);
-      const updatePayload = userRepository.update.mock.calls[0][1];
-      expect(updatePayload).toEqual({ isBlocked: true });
-      expect(Object.keys(updatePayload)).toEqual(['isBlocked']);
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledTimes(1);
+      const callArg =
+        adminUserManagementRepository.executeUserMutation.mock.calls[0][0];
+      expect(callArg.userUpdate).toEqual({ isBlocked: true });
+      expect(Object.keys(callArg.userUpdate)).toEqual(['isBlocked']);
+      expect(callArg.audit.notes).not.toContain(user.passWordHash);
+      expect(callArg.audit.notes).not.toContain(user.email);
     });
 
     it('14. should preserve role unchanged', async () => {
@@ -403,7 +458,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
@@ -411,7 +468,6 @@ describe('SetAdminUserBlockStatusUseCase', () => {
     });
 
     it('15. should preserve isActive unchanged when unblocking a deactivated user', async () => {
-      // Unblocking a deactivated/soft-deleted account MUST NOT reactivate it
       const deactivatedBlockedUser = createBaseUser({
         isActive: false,
         isBlocked: true,
@@ -422,12 +478,26 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(deactivatedBlockedUser);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, false, callingAdminId);
 
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        isBlocked: false,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { isBlocked: false },
+        revokeRefreshTokens: false,
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_UNBLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: true,
+            newIsBlocked: false,
+          }),
+        },
       });
       expect(result.isActive).toBe(false);
       expect(result.isBlocked).toBe(false);
@@ -444,7 +514,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(activeUser);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
@@ -473,7 +545,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
@@ -489,7 +563,9 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       const updatedUser = createBaseUser({ isBlocked: true });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
@@ -504,11 +580,12 @@ describe('SetAdminUserBlockStatusUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(user);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const result = await useCase.execute(targetUserId, true, callingAdminId);
 
-      // Cast to any to verify fields are truly omitted
       const rawResult = result as unknown as Record<string, unknown>;
       expect(rawResult.passWordHash).toBeUndefined();
       expect(rawResult.passwordHash).toBeUndefined();

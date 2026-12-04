@@ -433,8 +433,10 @@ describe('WorkerProfileController', () => {
       );
       expect(mockResponse.setHeader).toHaveBeenCalledWith(
         'Cache-Control',
-        'private, max-age=3600',
+        'no-store, no-cache, must-revalidate, proxy-revalidate',
       );
+      expect(mockResponse.setHeader).toHaveBeenCalledWith('Pragma', 'no-cache');
+      expect(mockResponse.setHeader).toHaveBeenCalledWith('Expires', '0');
       expect(mockResponse.send).toHaveBeenCalledWith(mockFileResult.buffer);
     });
   });

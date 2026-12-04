@@ -969,6 +969,22 @@ export const MyPostings: React.FC = () => {
                                 </button>
                               )}
 
+                              {job.status !== JobStatus.DRAFT && (
+                                <Link
+                                  to={`/recruiter/jobs/${job.id}/applications`}
+                                  aria-label={`View applicants for ${job.title}`}
+                                  title="View Applicants"
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold shadow-2xs transition-colors cursor-pointer ${
+                                    actionLoadingId !== null
+                                      ? "pointer-events-none opacity-50"
+                                      : ""
+                                  }`}
+                                >
+                                  <Users className="w-3.5 h-3.5" />
+                                  <span>Applicants</span>
+                                </Link>
+                              )}
+
                               {canEditJob(job.status) && (
                                 <Link
                                   to={`/recruiter/jobs/${job.id}/edit`}
@@ -985,9 +1001,8 @@ export const MyPostings: React.FC = () => {
                                 </Link>
                               )}
 
-                              {!canEditJob(job.status) &&
-                                job.status !== JobStatus.OPEN &&
-                                job.status !== JobStatus.PAUSED && (
+                              {job.status === JobStatus.DRAFT &&
+                                !canEditJob(job.status) && (
                                   <span className="text-slate-400 text-xs">
                                     —
                                   </span>

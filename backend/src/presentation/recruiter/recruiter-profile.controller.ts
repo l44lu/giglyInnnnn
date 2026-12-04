@@ -152,7 +152,12 @@ export class RecruiterProfileController {
   ): Promise<void> {
     const file = await this.getRecruiterAvatarUseCase.execute(userId);
     res.setHeader('Content-Type', file.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, proxy-revalidate',
+    );
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.send(file.buffer);
   }
 
@@ -217,7 +222,12 @@ export class RecruiterProfileController {
   ): Promise<void> {
     const file = await this.getRecruiterCompanyLogoUseCase.execute(userId);
     res.setHeader('Content-Type', file.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, proxy-revalidate',
+    );
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.send(file.buffer);
   }
 

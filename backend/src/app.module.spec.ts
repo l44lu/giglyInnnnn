@@ -16,6 +16,8 @@ import { ISetAdminUserBlockStatusUseCase } from './application/use-cases/admin-u
 import { SetAdminUserBlockStatusUseCase } from './application/use-cases/admin-user-management/implementation/set-admin-user-block-status.use-case';
 import { IDeactivateAdminUserUseCase } from './application/use-cases/admin-user-management/interface/deactivate-admin-user.use-case.interface';
 import { DeactivateAdminUserUseCase } from './application/use-cases/admin-user-management/implementation/deactivate-admin-user.use-case';
+import { IAdminUserManagementRepository } from './domain/repositories/admin-user-management.repository.interface';
+import { PrismaAdminUserManagementRepository } from './infrastructure/repositories/prisma-admin-user-management.repository';
 import { IJobCategoryRepository } from './domain/repositories/job-category.repository.interface';
 import { PrismaJobCategoryRepository } from './infrastructure/repositories/prisma-job-category.repository';
 import { IJobPostRepository } from './domain/repositories/job-post.repository.interface';
@@ -126,6 +128,14 @@ describe('AppModule DI Registration', () => {
     );
     expect(useCase).toBeDefined();
     expect(useCase).toBeInstanceOf(DeactivateAdminUserUseCase);
+  });
+
+  it('should resolve IAdminUserManagementRepository to PrismaAdminUserManagementRepository', () => {
+    const repository = module.get<IAdminUserManagementRepository>(
+      IAdminUserManagementRepository,
+    );
+    expect(repository).toBeDefined();
+    expect(repository).toBeInstanceOf(PrismaAdminUserManagementRepository);
   });
 
   it('should resolve IJobCategoryRepository to PrismaJobCategoryRepository', () => {

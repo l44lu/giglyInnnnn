@@ -1,4 +1,5 @@
 import { Controller, Get, Put, Body, Inject, UseGuards } from '@nestjs/common';
+import { Public } from '../decorators/public.decorator';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard';
 import { RolesGuard } from '../guards/roles.guard';
 import { Roles } from '../decorators/roles.decorator';
@@ -22,6 +23,7 @@ export class SkillsController {
     private readonly updateWorkerSkillsUseCase: IUpdateWorkerSkillsUseCase,
   ) {}
 
+  @Public()
   @Get('skills')
   async getCatalog(): Promise<SkillResponseDto[]> {
     return this.getSkillsCatalogUseCase.execute();

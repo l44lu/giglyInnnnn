@@ -129,7 +129,12 @@ export class WorkerProfileController {
   ): Promise<void> {
     const file = await this.getWorkerAvatarUseCase.execute(userId);
     res.setHeader('Content-Type', file.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, proxy-revalidate',
+    );
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     res.send(file.buffer);
   }
 

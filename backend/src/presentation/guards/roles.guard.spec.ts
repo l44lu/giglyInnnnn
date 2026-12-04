@@ -6,6 +6,8 @@ import {
 import { Reflector } from '@nestjs/core';
 import { Role } from '../../domain/enums/role.enum';
 import { RolesGuard } from './roles.guard';
+import { ROLES_KEY, Roles } from '../decorators/roles.decorator';
+import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 
 describe('RolesGuard', () => {
   let guard: RolesGuard;
@@ -29,11 +31,27 @@ describe('RolesGuard', () => {
     } as unknown as ExecutionContext;
   };
 
+  const setRouteMetadata = (options: {
+    isPublic?: boolean;
+    roles?: Role[];
+  }) => {
+    reflector.getAllAndOverride.mockImplementation((key: string) => {
+      if (key === IS_PUBLIC_KEY) {
+        return options.isPublic ?? false;
+      }
+      if (key === ROLES_KEY) {
+        return options.roles;
+      }
+      return undefined;
+    });
+  };
+
   beforeEach(() => {
     reflector = {
       getAllAndOverride: jest.fn(),
     } as unknown as jest.Mocked<Reflector>;
 
+    setRouteMetadata({ roles: undefined, isPublic: false });
     guard = new RolesGuard(reflector);
   });
 
@@ -41,20 +59,44 @@ describe('RolesGuard', () => {
     expect(guard).toBeDefined();
   });
 
-  it('should allow access if no @Roles() metadata is defined on the route', () => {
-    reflector.getAllAndOverride.mockReturnValue(undefined);
+  it('should ALLOW access to a public endpoint without an authenticated user', () => {
+    setRouteMetadata({ isPublic: true });
+    const context = mockExecutionContext(undefined);
+
+    const result = guard.canActivate(context);
+    expect(result).toBe(true);
+  });
+
+  it('should DENY access with 403 Forbidden if a protected endpoint has no @Roles() metadata', () => {
+    setRouteMetadata({ isPublic: false, roles: undefined });
     const context = mockExecutionContext({
       id: '1',
       email: 'user@example.com',
       role: Role.WORKER,
     });
 
-    const result = guard.canActivate(context);
-    expect(result).toBe(true);
+    expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(context)).toThrow(
+      'Access denied: route has no role permissions configured',
+    );
+  });
+
+  it('should DENY access with 403 Forbidden if a protected endpoint has an empty @Roles() array', () => {
+    setRouteMetadata({ isPublic: false, roles: [] });
+    const context = mockExecutionContext({
+      id: '1',
+      email: 'user@example.com',
+      role: Role.WORKER,
+    });
+
+    expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(context)).toThrow(
+      'Access denied: route has no role permissions configured',
+    );
   });
 
   it('should ALLOW access when an ADMIN accesses an ADMIN-protected endpoint', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.ADMIN]);
+    setRouteMetadata({ roles: [Role.ADMIN] });
     const context = mockExecutionContext({
       id: 'admin-1',
       email: 'admin@gigly.com',
@@ -66,7 +108,7 @@ describe('RolesGuard', () => {
   });
 
   it('should DENY access with 403 Forbidden when a WORKER accesses an ADMIN-protected endpoint', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.ADMIN]);
+    setRouteMetadata({ roles: [Role.ADMIN] });
     const context = mockExecutionContext({
       id: 'worker-1',
       email: 'alex@gigly.com',
@@ -77,7 +119,7 @@ describe('RolesGuard', () => {
   });
 
   it('should DENY access with 403 Forbidden when a RECRUITER accesses an ADMIN-protected endpoint', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.ADMIN]);
+    setRouteMetadata({ roles: [Role.ADMIN] });
     const context = mockExecutionContext({
       id: 'recruiter-1',
       email: 'sarah@gigly.com',
@@ -87,15 +129,15 @@ describe('RolesGuard', () => {
     expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
   });
 
-  it('should throw 401 Unauthorized if user is not authenticated or role is missing', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.ADMIN]);
+  it('should throw 401 Unauthorized if user is not authenticated on a role-protected route', () => {
+    setRouteMetadata({ roles: [Role.ADMIN] });
     const context = mockExecutionContext(undefined);
 
     expect(() => guard.canActivate(context)).toThrow(UnauthorizedException);
   });
 
   it('should ALLOW access if user has one of multiple allowed roles', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.WORKER, Role.RECRUITER]);
+    setRouteMetadata({ roles: [Role.WORKER, Role.RECRUITER] });
 
     const workerContext = mockExecutionContext({
       id: 'worker-1',
@@ -113,7 +155,7 @@ describe('RolesGuard', () => {
   });
 
   it('should ALLOW WORKER and DENY ADMIN/RECRUITER when route requires WORKER', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.WORKER]);
+    setRouteMetadata({ roles: [Role.WORKER] });
 
     const workerCtx = mockExecutionContext({
       id: 'worker-1',
@@ -138,7 +180,7 @@ describe('RolesGuard', () => {
   });
 
   it('should ALLOW RECRUITER and DENY ADMIN/WORKER when route requires RECRUITER', () => {
-    reflector.getAllAndOverride.mockReturnValue([Role.RECRUITER]);
+    setRouteMetadata({ roles: [Role.RECRUITER] });
 
     const recruiterCtx = mockExecutionContext({
       id: 'recruiter-1',
@@ -163,11 +205,9 @@ describe('RolesGuard', () => {
   });
 
   it('should ALLOW all three roles (ADMIN, WORKER, RECRUITER) on shared endpoints like /auth/me', () => {
-    reflector.getAllAndOverride.mockReturnValue([
-      Role.ADMIN,
-      Role.WORKER,
-      Role.RECRUITER,
-    ]);
+    setRouteMetadata({
+      roles: [Role.ADMIN, Role.WORKER, Role.RECRUITER],
+    });
 
     const adminCtx = mockExecutionContext({
       id: 'admin-1',
@@ -196,5 +236,73 @@ describe('RolesGuard', () => {
       role: 'GUEST' as unknown as Role,
     });
     expect(() => guard.canActivate(unknownRoleCtx)).toThrow(ForbiddenException);
+  });
+
+  describe('Metadata inheritance and override behavior', () => {
+    @Roles(Role.WORKER)
+    class TestController {
+      @Roles(Role.ADMIN)
+      adminOnlyMethod() {}
+
+      inheritedWorkerMethod() {}
+    }
+
+    let realReflector: Reflector;
+    let guardWithRealReflector: RolesGuard;
+    let testInstance: TestController;
+
+    beforeEach(() => {
+      realReflector = new Reflector();
+      guardWithRealReflector = new RolesGuard(realReflector);
+      testInstance = new TestController();
+    });
+
+    const createRealContext = (
+      handler: (...args: unknown[]) => unknown,
+      user?: { id: string; email: string; role: Role },
+    ): ExecutionContext =>
+      ({
+        getHandler: () => handler,
+        getClass: () => TestController,
+        switchToHttp: () => ({
+          getRequest: () => ({ user }),
+        }),
+      }) as unknown as ExecutionContext;
+
+    it('method-level @Roles(Role.ADMIN) correctly overrides class-level @Roles(Role.WORKER)', () => {
+      const adminCtx = createRealContext(testInstance.adminOnlyMethod, {
+        id: 'admin-1',
+        email: 'admin@gigly.com',
+        role: Role.ADMIN,
+      });
+      expect(guardWithRealReflector.canActivate(adminCtx)).toBe(true);
+
+      const workerCtx = createRealContext(testInstance.adminOnlyMethod, {
+        id: 'worker-1',
+        email: 'worker@gigly.com',
+        role: Role.WORKER,
+      });
+      expect(() => guardWithRealReflector.canActivate(workerCtx)).toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('method without @Roles() decorator correctly inherits class-level @Roles(Role.WORKER)', () => {
+      const workerCtx = createRealContext(testInstance.inheritedWorkerMethod, {
+        id: 'worker-1',
+        email: 'worker@gigly.com',
+        role: Role.WORKER,
+      });
+      expect(guardWithRealReflector.canActivate(workerCtx)).toBe(true);
+
+      const adminCtx = createRealContext(testInstance.inheritedWorkerMethod, {
+        id: 'admin-1',
+        email: 'admin@gigly.com',
+        role: Role.ADMIN,
+      });
+      expect(() => guardWithRealReflector.canActivate(adminCtx)).toThrow(
+        ForbiddenException,
+      );
+    });
   });
 });

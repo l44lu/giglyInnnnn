@@ -16,23 +16,78 @@ export {
   parseIntegerOrNull,
 } from "./worker-api";
 
+export interface RecruiterRequestOptions {
+  signal?: AbortSignal;
+}
+
+/**
+ * Validates that a candidate value conforms to the minimal AbortSignal interface
+ * required by Axios and standard event emitters without relying on `instanceof AbortSignal`
+ * (preserving cross-realm / mock / polyfill compatibility).
+ *
+ * Checks that:
+ * - `aborted` is a boolean.
+ * - `addEventListener` is a function.
+ * - `removeEventListener` is a function.
+ */
+export const isValidAbortSignal = (val: unknown): val is AbortSignal => {
+  if (!val || typeof val !== "object") {
+    return false;
+  }
+  return (
+    "aborted" in val &&
+    typeof val.aborted === "boolean" &&
+    "addEventListener" in val &&
+    typeof val.addEventListener === "function" &&
+    "removeEventListener" in val &&
+    typeof val.removeEventListener === "function"
+  );
+};
+
+/**
+ * Safely extracts an AbortSignal from an options object or direct signal argument.
+ * Avoids realm-unsafe `instanceof AbortSignal` checks to support cross-realm,
+ * polyfilled, or mock signal instances safely.
+ * Invalid signals or objects lacking required event listener methods resolve to undefined.
+ */
+export const extractAbortSignal = (
+  options?: { signal?: AbortSignal } | AbortSignal,
+): AbortSignal | undefined => {
+  if (!options || typeof options !== "object") return undefined;
+  // Direct candidate signal
+  if (isValidAbortSignal(options)) {
+    return options;
+  }
+  // Options object with `signal` property
+  if ("signal" in options && isValidAbortSignal(options.signal)) {
+    return options.signal;
+  }
+  return undefined;
+};
+
 /**
  * Fetches the recruiter profile for the authenticated recruiter.
  * Returns null if the profile has not yet been initialized (404 Not Found).
+ * Re-throws cancellation errors and other server/network failures.
  */
-export const getRecruiterProfile =
-  async (): Promise<RecruiterProfileResponse | null> => {
-    try {
-      const response =
-        await api.get<RecruiterProfileResponse>("/recruiter/profile");
-      return response.data;
-    } catch (error: unknown) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) {
-        return null;
-      }
-      throw error;
+export const getRecruiterProfile = async (
+  options?: RecruiterRequestOptions | AbortSignal,
+): Promise<RecruiterProfileResponse | null> => {
+  const signal = extractAbortSignal(options);
+  try {
+    const response = signal
+      ? await api.get<RecruiterProfileResponse>("/recruiter/profile", {
+          signal,
+        })
+      : await api.get<RecruiterProfileResponse>("/recruiter/profile");
+    return response.data;
+  } catch (error: unknown) {
+    if (axios.isAxiosError(error) && error.response?.status === 404) {
+      return null;
     }
-  };
+    throw error;
+  }
+};
 
 /**
  * Updates the recruiter personal profile information (name, phone, location, bio).
@@ -64,17 +119,92 @@ export const updateRecruiterProfile = async (
   return response.data;
 };
 
-let currentAvatarVersion: number | undefined;
+const generateSessionNonce = (): string => {
+  if (
+    typeof crypto !== "undefined" &&
+    crypto &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  if (
+    typeof globalThis !== "undefined" &&
+    globalThis.crypto &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return globalThis.crypto.randomUUID();
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.crypto &&
+    typeof window.crypto.randomUUID === "function"
+  ) {
+    return window.crypto.randomUUID();
+  }
+  if (
+    typeof crypto !== "undefined" &&
+    crypto &&
+    typeof crypto.getRandomValues === "function"
+  ) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  if (
+    typeof globalThis !== "undefined" &&
+    globalThis.crypto &&
+    typeof globalThis.crypto.getRandomValues === "function"
+  ) {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.crypto &&
+    typeof window.crypto.getRandomValues === "function"
+  ) {
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  throw new Error(
+    "Cryptographically secure random number generator is unavailable in this environment.",
+  );
+};
 
-export const getAvatarVersion = (): number | undefined => currentAvatarVersion;
+const sessionAvatarNonce = generateSessionNonce();
+let sessionAvatarCounter = 0;
+const generateSessionAvatarVersion = (): string => {
+  sessionAvatarCounter++;
+  return `${sessionAvatarNonce}-${sessionAvatarCounter}`;
+};
 
-export const setAvatarVersion = (v: number): void => {
-  currentAvatarVersion = v;
+let currentAvatarVersion: string = generateSessionAvatarVersion();
+
+export const getAvatarVersion = <T = string>(): T =>
+  currentAvatarVersion as unknown as T;
+
+export const setAvatarVersion = (v: string | number): void => {
+  currentAvatarVersion = String(v);
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("gigly:recruiter-avatar-version-updated", { detail: v }),
     );
   }
+};
+
+export const resetAvatarVersion = (): string => {
+  const next = generateSessionAvatarVersion();
+  currentAvatarVersion = next;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("gigly:recruiter-avatar-version-updated", {
+        detail: next,
+      }),
+    );
+  }
+  return next;
 };
 
 export const ALLOWED_AVATAR_MIME_TYPES = [
@@ -115,9 +245,11 @@ export const getAuthenticatedAvatarUrl = (
     trimmed.startsWith("http://") || trimmed.startsWith("https://")
       ? trimmed
       : `${baseURL}${trimmed.startsWith("/") ? "" : "/"}${trimmed}`;
-  if (!version) return base;
+  const effectiveVersion =
+    version !== undefined ? version : currentAvatarVersion;
+  if (!effectiveVersion) return base;
   const separator = base.includes("?") ? "&" : "?";
-  return `${base}${separator}v=${version}`;
+  return `${base}${separator}v=${effectiveVersion}`;
 };
 
 /**
@@ -155,23 +287,42 @@ export const removeRecruiterAvatar = async (): Promise<{ avatarUrl: null }> => {
   return response.data;
 };
 
+export interface FetchBlobOptions {
+  signal?: AbortSignal;
+}
+
 /**
  * Fetches the authenticated recruiter's profile avatar image as a Blob using the configured Axios client.
  * Inherits withCredentials: true and single-flight 401 token-refresh interceptors from api.
  * Accepts an optional avatarVersion (string or number) to bypass browser caching when updated.
- * Returns the Blob on success, or null if the recruiter has no avatar or the avatar is not found (404).
+ * Accepts an optional options object or AbortSignal to support request cancellation.
+ * Returns the Blob on success, or null if canceled or not found (404).
  * Re-throws other unexpected server or network errors.
  */
 export const fetchRecruiterAvatarBlob = async (
   avatarVersion?: string | number,
+  options?: FetchBlobOptions | AbortSignal,
 ): Promise<Blob | null> => {
+  const signal = extractAbortSignal(options);
+  if (avatarVersion === undefined) {
+    avatarVersion = currentAvatarVersion;
+  }
+
   try {
     const response = await api.get<Blob>("/recruiter/profile/avatar", {
       responseType: "blob",
       params: avatarVersion !== undefined ? { v: avatarVersion } : undefined,
+      signal,
     });
     return response.data;
   } catch (error: unknown) {
+    if (
+      axios.isCancel(error) ||
+      (error instanceof Error &&
+        (error.name === "CanceledError" || error.name === "AbortError"))
+    ) {
+      return null;
+    }
     if (axios.isAxiosError(error) && error.response?.status === 404) {
       return null;
     }
@@ -182,10 +333,16 @@ export const fetchRecruiterAvatarBlob = async (
 /**
  * Fetches the company profile for the authenticated recruiter.
  * Returns null if no company profile is configured yet (404 Not Found).
+ * Re-throws cancellation errors and other server/network failures.
  */
-export const getRecruiterCompany = async (): Promise<Company | null> => {
+export const getRecruiterCompany = async (
+  options?: RecruiterRequestOptions | AbortSignal,
+): Promise<Company | null> => {
+  const signal = extractAbortSignal(options);
   try {
-    const response = await api.get<Company>("/recruiter/company");
+    const response = signal
+      ? await api.get<Company>("/recruiter/company", { signal })
+      : await api.get<Company>("/recruiter/company");
     return response.data;
   } catch (error: unknown) {
     if (axios.isAxiosError(error) && error.response?.status === 404) {
@@ -207,12 +364,20 @@ export const updateRecruiterCompany = async (
   return response.data;
 };
 
-let currentLogoVersion: number | undefined;
+const sessionLogoNonce = generateSessionNonce();
+let sessionLogoCounter = 0;
+const generateSessionLogoVersion = (): string => {
+  sessionLogoCounter++;
+  return `${sessionLogoNonce}-${sessionLogoCounter}`;
+};
 
-export const getLogoVersion = (): number | undefined => currentLogoVersion;
+let currentLogoVersion: string = generateSessionLogoVersion();
 
-export const setLogoVersion = (v: number): void => {
-  currentLogoVersion = v;
+export const getLogoVersion = <T = string>(): T =>
+  currentLogoVersion as unknown as T;
+
+export const setLogoVersion = (v: string | number): void => {
+  currentLogoVersion = String(v);
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent("gigly:recruiter-company-logo-version-updated", {
@@ -220,6 +385,19 @@ export const setLogoVersion = (v: number): void => {
       }),
     );
   }
+};
+
+export const resetLogoVersion = (): string => {
+  const next = generateSessionLogoVersion();
+  currentLogoVersion = next;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("gigly:recruiter-company-logo-version-updated", {
+        detail: next,
+      }),
+    );
+  }
+  return next;
 };
 
 export const ALLOWED_LOGO_MIME_TYPES = [
@@ -285,18 +463,34 @@ export const removeRecruiterCompanyLogo = async (): Promise<{
 
 /**
  * Fetches the authenticated recruiter's company logo image as a Blob using the configured Axios client.
- * Returns the Blob on success, or null if the company has no logo or the logo is not found (404).
+ * Accepts an optional logoVersion (string or number) to bypass browser caching when updated.
+ * Accepts an optional options object or AbortSignal to support request cancellation.
+ * Returns the Blob on success, or null if canceled or not found (404).
  */
 export const fetchRecruiterCompanyLogoBlob = async (
   logoVersion?: string | number,
+  options?: FetchBlobOptions | AbortSignal,
 ): Promise<Blob | null> => {
+  const signal = extractAbortSignal(options);
+  if (logoVersion === undefined) {
+    logoVersion = currentLogoVersion;
+  }
+
   try {
     const response = await api.get<Blob>("/recruiter/company/logo", {
       responseType: "blob",
       params: logoVersion !== undefined ? { v: logoVersion } : undefined,
+      signal,
     });
     return response.data;
   } catch (error: unknown) {
+    if (
+      axios.isCancel(error) ||
+      (error instanceof Error &&
+        (error.name === "CanceledError" || error.name === "AbortError"))
+    ) {
+      return null;
+    }
     if (axios.isAxiosError(error) && error.response?.status === 404) {
       return null;
     }

@@ -299,6 +299,7 @@ export interface WorkerJobDetailsRecruiter {
   avatarUrl: string | null;
   location: string | null;
   bio: string | null;
+  yearsExperience: number | null;
 }
 
 /**
@@ -349,4 +350,220 @@ export interface ReportJobResponse {
   jobPostId: string;
   status: string;
   createdAt: string;
+}
+
+/**
+ * Job application lifecycle statuses supported by the backend.
+ * Uses database lowercase string values.
+ */
+export const JobApplicationStatus = {
+  PENDING: "pending",
+  SHORTLISTED: "shortlisted",
+  ACCEPTED: "accepted",
+  REJECTED: "rejected",
+  WITHDRAWN: "withdrawn",
+} as const;
+
+export type JobApplicationStatus =
+  (typeof JobApplicationStatus)[keyof typeof JobApplicationStatus];
+
+/**
+ * Optional application fields submitted by a worker on POST /worker/jobs/:id/apply.
+ * Matches backend ApplyJobInputDto (does not include workerId or status).
+ */
+export interface ApplyJobPayload {
+  expectedPay?: number | null;
+  availableDate?: string | null;
+  timezoneOffsetMinutes?: number | null;
+}
+
+/**
+ * Successful application response returned by POST /worker/jobs/:id/apply.
+ * Matches backend JobApplicationResponseDto without exposing internal worker identifiers.
+ */
+export interface JobApplicationResponse {
+  id: string;
+  jobPostId: string;
+  status: JobApplicationStatus;
+  expectedPay: number | null;
+  availableDate: string | null;
+  appliedAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Sorting options for recruiter applicant retrieval.
+ * Matches backend JobApplicationSortBy enum.
+ */
+export const JobApplicationSortBy = {
+  RECENT: "recent",
+  OLDEST: "oldest",
+  EXPECTED_PAY_ASC: "expected_pay_asc",
+  EXPECTED_PAY_DESC: "expected_pay_desc",
+  AVAILABLE_DATE_ASC: "available_date_asc",
+} as const;
+
+export type JobApplicationSortBy =
+  (typeof JobApplicationSortBy)[keyof typeof JobApplicationSortBy];
+
+/**
+ * Reason codes emitted in sanitized application status history summaries.
+ * Matches backend JobApplicationReasonCode enum.
+ */
+export const JobApplicationReasonCode = {
+  APPLICATION_SUBMITTED: "application_submitted",
+  RECRUITER_SHORTLISTED: "recruiter_shortlisted",
+  RECRUITER_ACCEPTED: "recruiter_accepted",
+  RECRUITER_REJECTED: "recruiter_rejected",
+  JOB_FILLED: "job_filled",
+  SCHEDULE_CONFLICT: "schedule_conflict",
+  LEGACY_BASELINE: "legacy_baseline",
+} as const;
+
+export type JobApplicationReasonCode =
+  | (typeof JobApplicationReasonCode)[keyof typeof JobApplicationReasonCode]
+  | (string & {});
+
+/**
+ * Query parameters for GET /recruiter/jobs/:id/applications.
+ * Matches backend GetJobApplicationsQueryDto.
+ */
+export interface GetJobApplicationsQuery {
+  status?: JobApplicationStatus;
+  search?: string;
+  page?: number;
+  limit?: number;
+  sortBy?: JobApplicationSortBy;
+}
+
+/**
+ * Job context summary returned alongside applicants.
+ * Matches backend JobApplicationJobInfoDto.
+ */
+export interface JobApplicationJobInfo {
+  id: string;
+  title: string;
+  status: JobStatus;
+  workersNeeded: number;
+  workType: WorkType;
+  paymentStructure: PaymentStructure;
+  budgetAmount: number | null;
+  hourlyRate: number | null;
+  acceptedCount: number;
+}
+
+/**
+ * Real per-status applicant counts for a job post.
+ * Matches backend JobApplicationsSummaryDto.
+ */
+export interface JobApplicationsSummary {
+  total: number;
+  pending: number;
+  shortlisted: number;
+  accepted: number;
+  rejected: number;
+  withdrawn: number;
+}
+
+/**
+ * Applicant skill tag returned in recruiter applicant retrieval.
+ * Matches backend ApplicantSkillDto.
+ */
+export interface ApplicantSkill {
+  id: string;
+  name: string;
+  skillType: string;
+}
+
+/**
+ * Sanitized worker profile information shown to the owning recruiter.
+ * Matches backend ApplicantWorkerDto (excludes private contact fields and raw avatar URLs).
+ */
+export interface ApplicantWorker {
+  id: string;
+  firstName: string;
+  lastName: string;
+  location: string | null;
+  bio: string | null;
+  headline: string | null;
+  yearsExperience: number | null;
+  responseTimeHours: number | null;
+  availabilityStatus: string;
+  isOpenToWork: boolean;
+  totalCompletedGigs: number;
+  hasAvatar: boolean;
+  skills: ApplicantSkill[];
+}
+
+/**
+ * Sanitized status-history summary returned per application.
+ * Matches backend ApplicationHistorySummaryDto (excludes internal actor IDs and raw metadata).
+ */
+export interface ApplicationHistorySummary {
+  lastChangedAt: string;
+  latestReasonCode: JobApplicationReasonCode;
+  transitionCount: number;
+}
+
+/**
+ * Single applicant entry returned by GET /recruiter/jobs/:id/applications.
+ * Matches backend RecruiterJobApplicationItemDto.
+ */
+export interface RecruiterJobApplicationItem {
+  id: string;
+  jobPostId: string;
+  status: JobApplicationStatus;
+  expectedPay: number | null;
+  availableDate: string | null;
+  appliedAt: string;
+  updatedAt: string;
+  worker: ApplicantWorker;
+  historySummary: ApplicationHistorySummary | null;
+}
+
+/**
+ * Complete response contract for GET /recruiter/jobs/:id/applications.
+ * Matches backend GetJobApplicationsResponseDto.
+ */
+export interface GetJobApplicationsResponse {
+  job: JobApplicationJobInfo;
+  summary: JobApplicationsSummary;
+  items: RecruiterJobApplicationItem[];
+  pagination: PaginationMetadata;
+}
+
+/**
+ * Request payload for updating an applicant's status (shortlist, accept, reject).
+ * Matches backend UpdateJobApplicationStatusInputDto.
+ */
+export interface UpdateJobApplicationStatusPayload {
+  reasonNote?: string;
+}
+
+/**
+ * Response returned when shortlisting or rejecting an applicant.
+ * Matches backend JobApplicationStatusActionResponseDto.
+ */
+export interface JobApplicationStatusActionResponse {
+  applicationId: string;
+  jobPostId: string;
+  status: JobApplicationStatus;
+  jobStatus: JobStatus;
+  updatedAt: string;
+}
+
+/**
+ * Response returned when accepting an applicant, including capacity and auto-rejection metrics.
+ * Matches backend AcceptJobApplicationResponseDto.
+ */
+export interface AcceptJobApplicationResponse {
+  applicationId: string;
+  jobPostId: string;
+  status: JobApplicationStatus;
+  jobStatus: JobStatus;
+  workersNeeded: number;
+  acceptedCount: number;
+  jobFilled: boolean;
+  autoRejectedCount: number;
+  updatedAt: string;
 }

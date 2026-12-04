@@ -8,7 +8,9 @@ import { PrismaService } from '../src/infrastructure/prisma/prisma.service';
 import { Role } from '../src/domain/enums/role.enum';
 import { Server } from 'http';
 import cookieParser from 'cookie-parser';
+import * as crypto from 'crypto';
 import { configureTrustProxy } from '../src/presentation/proxy/trust-proxy.config';
+import { AdminActionType } from '../src/domain/enums/admin-action-type.enum';
 
 describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
   let app: INestApplication;
@@ -43,6 +45,7 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
   // Snapshots for invariant verification and defensive cleanup
   let initialUserCount: number;
   let initialUserRoleMap: Map<string, string>;
+  let suiteStartedAt: Date;
 
   const createAuthCookie = (user: {
     id: string;
@@ -83,6 +86,7 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
     httpServer = app.getHttpServer() as Server;
 
     // Snapshot existing database state
+    suiteStartedAt = new Date();
     const allUsers = await prismaService.user.findMany({
       include: { role: true },
     });
@@ -92,9 +96,13 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
       initialUserRoleMap.set(u.id, u.role.code);
     }
 
-    const foundAdmin = allUsers.find((u) => u.role.code === Role.ADMIN);
-    const foundWorker = allUsers.find((u) => u.role.code === Role.WORKER);
-    const foundRecruiter = allUsers.find((u) => u.role.code === Role.RECRUITER);
+    const foundAdmin = allUsers.find((u) => u.email === 'e2e-admin@gigly.test');
+    const foundWorker = allUsers.find(
+      (u) => u.email === 'e2e-worker@gigly.test',
+    );
+    const foundRecruiter = allUsers.find(
+      (u) => u.email === 'e2e-recruiter@gigly.test',
+    );
 
     expect(foundAdmin).toBeDefined();
     expect(foundWorker).toBeDefined();
@@ -107,20 +115,30 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
 
   afterAll(async () => {
     // Definitive safety restoration: ensure every single user has their exact original role in DB
-    if (initialUserRoleMap && prismaService) {
-      for (const [userId, originalRoleCode] of initialUserRoleMap.entries()) {
-        await prismaService.user.update({
-          where: { id: userId },
-          data: {
-            role: {
-              connect: { code: originalRoleCode },
-            },
+    try {
+      if (initialUserRoleMap && prismaService) {
+        // Clean up only AdminAction rows generated during this suite
+        await prismaService.adminAction.deleteMany({
+          where: {
+            createdAt: { gte: suiteStartedAt },
+            adminId: adminUser?.id,
           },
         });
+        for (const [userId, originalRoleCode] of initialUserRoleMap.entries()) {
+          await prismaService.user.update({
+            where: { id: userId },
+            data: {
+              role: {
+                connect: { code: originalRoleCode },
+              },
+            },
+          });
+        }
       }
-    }
-    if (app) {
-      await app.close();
+    } finally {
+      if (app) {
+        await app.close();
+      }
     }
   });
 
@@ -253,11 +271,51 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
   });
 
   describe('4. REAL ADMIN ROLE CHANGES & POSTGRESQL VERIFICATION', () => {
-    it('Transition 1: WORKER -> RECRUITER (verified in DB and restored to WORKER)', async () => {
+    it('Transition 1: WORKER -> RECRUITER (verified in DB, revokes active sessions, creates USER_ROLE_CHANGED audit, and restored to WORKER)', async () => {
       const adminCookie = createAuthCookie(adminUser);
       const targetId = workerUser.id;
+      const testStartedAt = new Date();
+
+      const rawRefreshToken = jwtService.sign(
+        { sub: targetId },
+        {
+          secret: configService.get<string>('JWT_REFRESH_SECRET'),
+          expiresIn: '7d',
+        },
+      );
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(rawRefreshToken)
+        .digest('hex');
+
+      await prismaService.refreshToken.create({
+        data: {
+          tokenHash,
+          userId: targetId,
+          sessionId: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          revokedAt: null,
+        },
+      });
 
       try {
+        // Verify refresh works before role change
+        const preRefreshRes = await request(httpServer)
+          .post('/auth/refresh')
+          .set('Cookie', [`refresh_token=${rawRefreshToken}`]);
+        expect(preRefreshRes.status).toBe(201);
+        const setCookieHeader = preRefreshRes.headers['set-cookie'] as unknown;
+        const cookieArray = Array.isArray(setCookieHeader)
+          ? setCookieHeader
+          : [String(setCookieHeader)];
+        const newRefreshCookie = cookieArray.find((c) =>
+          c.startsWith('refresh_token='),
+        );
+        expect(newRefreshCookie).toBeDefined();
+        const activeRawRefreshToken = newRefreshCookie!
+          .split(';')[0]
+          .replace('refresh_token=', '');
+
         const res = await request(httpServer)
           .patch(`/admin/users/${targetId}/role`)
           .set('Cookie', [adminCookie])
@@ -273,7 +331,51 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
           include: { role: true },
         });
         expect(dbUser!.role.code).toBe(Role.RECRUITER);
+
+        // Verify all active refresh tokens were revoked with ADMIN_REVOKED
+        const targetTokens = await prismaService.refreshToken.findMany({
+          where: { userId: targetId },
+        });
+        expect(targetTokens.length).toBeGreaterThanOrEqual(1);
+        expect(targetTokens.every((t) => t.revokedAt !== null)).toBe(true);
+        const adminRevokedTokens = targetTokens.filter(
+          (t) => t.revokedReason === 'ADMIN_REVOKED',
+        );
+        expect(adminRevokedTokens.length).toBeGreaterThanOrEqual(1);
+
+        // Subsequent refresh with previously active token must fail with 401
+        const postRefreshRes = await request(httpServer)
+          .post('/auth/refresh')
+          .set('Cookie', [`refresh_token=${activeRawRefreshToken}`]);
+        expect(postRefreshRes.status).toBe(401);
+
+        // Verify exactly one USER_ROLE_CHANGED AdminAction record
+        const actions = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actions).toHaveLength(1);
+        expect(actions[0].adminId).toBe(adminUser.id);
+        expect(actions[0].targetUserId).toBe(targetId);
+        expect(actions[0].actionType).toBe(AdminActionType.USER_ROLE_CHANGED);
+        expect(actions[0].notes).toBe(
+          JSON.stringify({
+            previousRole: Role.WORKER,
+            newRole: Role.RECRUITER,
+          }),
+        );
       } finally {
+        await prismaService.adminAction.deleteMany({
+          where: {
+            targetUserId: targetId,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        await prismaService.refreshToken.deleteMany({
+          where: { userId: targetId },
+        });
         // Guaranteed restoration
         await prismaService.user.update({
           where: { id: targetId },
@@ -499,23 +601,62 @@ describe('Admin User Role Change PATCH /admin/users/:userId/role (e2e)', () => {
   });
 
   describe('8. SAME-ROLE NO-OP', () => {
-    it('submitting same role returns 200 and performs no DB modification', async () => {
+    it('submitting same role returns 200 and performs no DB modification, token revocation, or audit entry', async () => {
       const adminCookie = createAuthCookie(adminUser);
-
-      const res = await request(httpServer)
-        .patch(`/admin/users/${workerUser.id}/role`)
-        .set('Cookie', [adminCookie])
-        .send({ role: Role.WORKER });
-
-      expect(res.status).toBe(200);
-      expect(res.body.id).toBe(workerUser.id);
-      expect(res.body.role).toBe(Role.WORKER);
-
-      const dbUser = await prismaService.user.findUnique({
-        where: { id: workerUser.id },
-        include: { role: true },
+      const testStartedAt = new Date();
+      const rawRefreshToken = jwtService.sign(
+        { sub: workerUser.id },
+        {
+          secret: configService.get<string>('JWT_REFRESH_SECRET'),
+          expiresIn: '7d',
+        },
+      );
+      const activeToken = await prismaService.refreshToken.create({
+        data: {
+          tokenHash: crypto
+            .createHash('sha256')
+            .update(rawRefreshToken)
+            .digest('hex'),
+          userId: workerUser.id,
+          sessionId: crypto.randomUUID(),
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          revokedAt: null,
+        },
       });
-      expect(dbUser!.role.code).toBe(Role.WORKER);
+
+      try {
+        const res = await request(httpServer)
+          .patch(`/admin/users/${workerUser.id}/role`)
+          .set('Cookie', [adminCookie])
+          .send({ role: Role.WORKER });
+
+        expect(res.status).toBe(200);
+        expect(res.body.id).toBe(workerUser.id);
+        expect(res.body.role).toBe(Role.WORKER);
+
+        const dbUser = await prismaService.user.findUnique({
+          where: { id: workerUser.id },
+          include: { role: true },
+        });
+        expect(dbUser!.role.code).toBe(Role.WORKER);
+
+        const dbToken = await prismaService.refreshToken.findUnique({
+          where: { id: activeToken.id },
+        });
+        expect(dbToken!.revokedAt).toBeNull();
+
+        const actions = await prismaService.adminAction.findMany({
+          where: {
+            targetUserId: workerUser.id,
+            createdAt: { gte: testStartedAt },
+          },
+        });
+        expect(actions).toHaveLength(0);
+      } finally {
+        await prismaService.refreshToken.deleteMany({
+          where: { id: activeToken.id },
+        });
+      }
     });
   });
 

@@ -64,8 +64,9 @@ export class AdminUserManagementController {
   async updateUser(
     @Param('userId') userId: string,
     @Body() dto: UpdateAdminUserInputDto,
+    @CurrentUser('id') currentAdminId: string,
   ): Promise<AdminUserResponseDto> {
-    return this.updateAdminUserUseCase.execute(userId, dto);
+    return this.updateAdminUserUseCase.execute(userId, dto, currentAdminId);
   }
 
   @Patch('users/:userId/role')

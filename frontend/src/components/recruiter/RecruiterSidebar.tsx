@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutGrid,
@@ -29,6 +29,7 @@ export interface RecruiterSidebarProps {
   className?: string;
   avatarVersion?: string | number;
   company?: Company | null;
+  companyOwnerId?: string | null;
 }
 
 export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
@@ -36,6 +37,7 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
   className = "",
   avatarVersion: propAvatarVersion,
   company: propCompany,
+  companyOwnerId,
 }) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -50,6 +52,26 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
   const [internalCompany, setInternalCompany] = useState<Company | null>(
     propCompany !== undefined ? propCompany : null,
   );
+  const [internalCompanyOwnerId, setInternalCompanyOwnerId] = useState<
+    string | null
+  >(user?.id ?? null);
+  const previousCompanyUserIdRef = useRef<string | undefined>(user?.id);
+
+  const [propCompanyRecord, setPropCompanyRecord] = useState<{
+    prop: Company | null | undefined;
+    ownerId: string | null;
+  }>({
+    prop: propCompany,
+    ownerId: companyOwnerId ?? user?.id ?? null,
+  });
+
+  // Track propCompany changes without transferring ownership on user change alone
+  if (propCompany !== propCompanyRecord.prop) {
+    setPropCompanyRecord({
+      prop: propCompany,
+      ownerId: companyOwnerId ?? user?.id ?? null,
+    });
+  }
 
   const [syncedAvatarVersion, setSyncedAvatarVersion] = useState<
     string | number | undefined
@@ -58,21 +80,49 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
     string | number | undefined
   >(() => getLogoVersion());
 
-  // Fetch company on mount if not provided as prop
+  // Fetch company on mount or when user identity changes if not provided as prop
   useEffect(() => {
-    if (propCompany !== undefined) {
-      return;
-    }
-
     let isMounted = true;
+    const abortController = new AbortController();
+
     const loadCompany = async () => {
+      const requestUserId = user?.id;
+      if (previousCompanyUserIdRef.current !== user?.id) {
+        previousCompanyUserIdRef.current = user?.id;
+        setInternalCompany(null);
+        setInternalCompanyOwnerId(user?.id ?? null);
+      }
+
+      if (!user?.id) {
+        setInternalCompany(null);
+        setInternalCompanyOwnerId(null);
+        return;
+      }
+
+      if (propCompany !== undefined) {
+        setInternalCompany(null);
+        setInternalCompanyOwnerId(user?.id ?? null);
+        return;
+      }
+
       try {
-        const data = await getRecruiterCompany();
-        if (!isMounted) return;
+        const data = await getRecruiterCompany(abortController.signal);
+        if (
+          !isMounted ||
+          abortController.signal.aborted ||
+          user?.id !== requestUserId
+        )
+          return;
         setInternalCompany(data);
+        setInternalCompanyOwnerId(requestUserId ?? null);
       } catch {
-        if (isMounted) {
+        if (
+          isMounted &&
+          !abortController.signal.aborted &&
+          user?.id === requestUserId
+        ) {
           setInternalCompany(null);
+          setInternalCompanyOwnerId(null);
         }
       }
     };
@@ -81,22 +131,18 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
 
     return () => {
       isMounted = false;
+      abortController.abort();
     };
-  }, [propCompany]);
+  }, [user?.id, propCompany, syncedLogoVersion]);
 
   useEffect(() => {
     const handleAvatarVersionUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent<number>;
+      const customEvent = e as CustomEvent<string | number>;
       setSyncedAvatarVersion(customEvent.detail);
     };
     const handleLogoVersionUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent<number>;
+      const customEvent = e as CustomEvent<string | number>;
       setSyncedLogoVersion(customEvent.detail);
-      if (propCompany === undefined) {
-        void getRecruiterCompany()
-          .then((data) => setInternalCompany(data))
-          .catch(() => {});
-      }
     };
     window.addEventListener(
       "gigly:recruiter-avatar-version-updated",
@@ -124,10 +170,33 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
         handleLogoVersionUpdate,
       );
     };
-  }, [propCompany]);
+  }, []);
 
-  const effectiveCompany =
-    propCompany !== undefined ? propCompany : internalCompany;
+  const validPropCompany = (() => {
+    if (!user?.id) {
+      return null;
+    }
+    if (propCompany === undefined) {
+      return undefined;
+    }
+    const effectivePropOwnerId =
+      companyOwnerId !== undefined ? companyOwnerId : propCompanyRecord.ownerId;
+    // Reject propCompany if it was not supplied for the current authenticated user
+    if (propCompany !== null && effectivePropOwnerId !== user.id) {
+      return null;
+    }
+    return propCompany;
+  })();
+
+  const validInternalCompany =
+    user?.id && internalCompanyOwnerId === user.id ? internalCompany : null;
+
+  const effectiveCompany = !user?.id
+    ? null
+    : validPropCompany !== undefined
+      ? validPropCompany
+      : validInternalCompany;
+
   const hasLinkedCompany = Boolean(
     effectiveCompany && (effectiveCompany.id || effectiveCompany.name),
   );
@@ -137,39 +206,101 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
     : (propAvatarVersion ?? syncedAvatarVersion);
 
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
+  const [imageOwnerId, setImageOwnerId] = useState<string | null>(
+    user?.id ?? null,
+  );
   const [imageLoadError, setImageLoadError] = useState<boolean>(false);
+
+  const activeObjectUrlRef = useRef<string | null>(null);
+  const previousObjectUrlRef = useRef<string | null>(null);
+  const pendingRevocationUrlsRef = useRef<Set<string>>(new Set());
+  const previousImageUserIdRef = useRef<string | undefined>(user?.id);
+  const previousImageKeyRef = useRef<string>("");
 
   const rawImageUrl = hasLinkedCompany
     ? effectiveCompany?.logoUrl?.trim()
     : user?.avatarUrl?.trim();
 
+  const revokeAllUrls = () => {
+    const activeUrl = activeObjectUrlRef.current;
+    activeObjectUrlRef.current = null;
+    if (previousObjectUrlRef.current) {
+      pendingRevocationUrlsRef.current.add(previousObjectUrlRef.current);
+      previousObjectUrlRef.current = null;
+    }
+    if (activeUrl) {
+      pendingRevocationUrlsRef.current.delete(activeUrl);
+      URL.revokeObjectURL(activeUrl);
+    }
+    pendingRevocationUrlsRef.current.forEach((url) => {
+      URL.revokeObjectURL(url);
+    });
+    pendingRevocationUrlsRef.current.clear();
+  };
+
   useEffect(() => {
     let isMounted = true;
-    let localUrl: string | null = null;
+    const abortController = new AbortController();
 
     const loadImage = async () => {
-      if (!rawImageUrl) {
+      const currentKey = `${user?.id ?? ""}:${effectiveCompany?.id ?? ""}:${hasLinkedCompany}:${rawImageUrl ?? ""}`;
+      const identityChanged =
+        previousImageUserIdRef.current !== user?.id ||
+        previousImageKeyRef.current !== currentKey;
+
+      previousImageUserIdRef.current = user?.id;
+      previousImageKeyRef.current = currentKey;
+
+      if (!user?.id || !rawImageUrl) {
+        revokeAllUrls();
         setImageObjectUrl(null);
+        setImageOwnerId(null);
         setImageLoadError(false);
         return;
       }
 
+      if (identityChanged) {
+        revokeAllUrls();
+        setImageObjectUrl(null);
+        setImageOwnerId(null);
+        setImageLoadError(false);
+      }
+
       try {
         const blob = hasLinkedCompany
-          ? await fetchRecruiterCompanyLogoBlob(activeVersion)
-          : await fetchRecruiterAvatarBlob(activeVersion);
+          ? await fetchRecruiterCompanyLogoBlob(
+              activeVersion,
+              abortController.signal,
+            )
+          : await fetchRecruiterAvatarBlob(
+              activeVersion,
+              abortController.signal,
+            );
 
-        if (!isMounted) return;
+        if (!isMounted || abortController.signal.aborted) return;
         if (blob) {
-          localUrl = URL.createObjectURL(blob);
-          setImageObjectUrl(localUrl);
+          const newUrl = URL.createObjectURL(blob);
+          if (
+            activeObjectUrlRef.current &&
+            activeObjectUrlRef.current !== newUrl
+          ) {
+            pendingRevocationUrlsRef.current.add(activeObjectUrlRef.current);
+            previousObjectUrlRef.current = activeObjectUrlRef.current;
+          }
+          activeObjectUrlRef.current = newUrl;
+          setImageObjectUrl(newUrl);
+          setImageOwnerId(user?.id ?? null);
           setImageLoadError(false);
         } else {
+          revokeAllUrls();
           setImageObjectUrl(null);
+          setImageOwnerId(null);
         }
       } catch {
-        if (isMounted) {
+        if (isMounted && !abortController.signal.aborted) {
+          revokeAllUrls();
           setImageObjectUrl(null);
+          setImageOwnerId(null);
           setImageLoadError(true);
         }
       }
@@ -179,13 +310,47 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
 
     return () => {
       isMounted = false;
-      if (localUrl) {
-        URL.revokeObjectURL(localUrl);
-      }
+      abortController.abort();
     };
-  }, [hasLinkedCompany, rawImageUrl, activeVersion]);
+  }, [
+    user?.id,
+    effectiveCompany?.id,
+    hasLinkedCompany,
+    rawImageUrl,
+    activeVersion,
+  ]);
 
-  const currentImageUrl = rawImageUrl ? imageObjectUrl : null;
+  // Final unmount cleanup: release both active and pending-revocation object URLs
+  useEffect(() => {
+    return () => {
+      revokeAllUrls();
+    };
+  }, []);
+
+  const handleImageLoad = () => {
+    setImageLoadError(false);
+    if (activeObjectUrlRef.current) {
+      pendingRevocationUrlsRef.current.delete(activeObjectUrlRef.current);
+    }
+    if (previousObjectUrlRef.current) {
+      pendingRevocationUrlsRef.current.add(previousObjectUrlRef.current);
+      previousObjectUrlRef.current = null;
+    }
+    pendingRevocationUrlsRef.current.forEach((url) => {
+      URL.revokeObjectURL(url);
+    });
+    pendingRevocationUrlsRef.current.clear();
+  };
+
+  const handleImageError = () => {
+    setImageLoadError(true);
+    setImageObjectUrl(null);
+    setImageOwnerId(null);
+    revokeAllUrls();
+  };
+
+  const currentImageUrl =
+    user?.id && imageOwnerId === user.id && rawImageUrl ? imageObjectUrl : null;
 
   const handleLogout = () => {
     void logout();
@@ -365,7 +530,8 @@ export const RecruiterSidebar: React.FC<RecruiterSidebarProps> = ({
                         : "Company logo"
                       : displayName
                   }
-                  onError={() => setImageLoadError(true)}
+                  onLoad={handleImageLoad}
+                  onError={handleImageError}
                   className="w-full h-full object-cover"
                 />
               ) : hasLinkedCompany ? (

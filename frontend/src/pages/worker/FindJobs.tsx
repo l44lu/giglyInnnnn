@@ -10,6 +10,8 @@ import {
   JobPagination,
   JobDetailsModal,
   ReportJobModal,
+  RecruiterProfileModal,
+  ApplyJobModal,
 } from "@/components/worker/job-discovery";
 import { findOpenJobs } from "@/lib/worker-api";
 import { getJobCategories } from "@/lib/job-api";
@@ -86,8 +88,17 @@ export const FindJobs: React.FC = () => {
   // Job Details modal state
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
 
+  // Recruiter Profile modal state
+  const [viewingRecruiterJob, setViewingRecruiterJob] =
+    useState<WorkerJobDetails | null>(null);
+
   // Report Job modal state
   const [reportingJob, setReportingJob] = useState<
+    JobDiscoveryItem | WorkerJobDetails | null
+  >(null);
+
+  // Apply Job modal state
+  const [applyingJob, setApplyingJob] = useState<
     JobDiscoveryItem | WorkerJobDetails | null
   >(null);
 
@@ -288,8 +299,11 @@ export const FindJobs: React.FC = () => {
   }, []);
 
   const handleApply = useCallback((item: JobDiscoveryItem) => {
-    // Boundary placeholder: To be connected in Apply workflow step
-    void item;
+    setApplyingJob(item);
+  }, []);
+
+  const handleApplyFromDetails = useCallback((details: WorkerJobDetails) => {
+    setApplyingJob(details);
   }, []);
 
   const handleReport = useCallback((item: JobDiscoveryItem) => {
@@ -298,6 +312,26 @@ export const FindJobs: React.FC = () => {
 
   const handleReportFromDetails = useCallback((details: WorkerJobDetails) => {
     setReportingJob(details);
+  }, []);
+
+  const handleViewRecruiterFromDetails = useCallback(
+    (details: WorkerJobDetails) => {
+      setViewingRecruiterJob(details);
+    },
+    [],
+  );
+
+  const handleCloseRecruiterProfile = useCallback(() => {
+    setViewingRecruiterJob(null);
+  }, []);
+
+  const handleApplySuccess = useCallback(() => {
+    setApplyingJob(null);
+    setSelectedJobId(null);
+    void Toast.fire({
+      icon: "success",
+      title: "Application submitted successfully",
+    });
   }, []);
 
   const handleReportSuccess = useCallback(() => {
@@ -470,7 +504,25 @@ export const FindJobs: React.FC = () => {
           jobId={selectedJobId}
           isOpen={Boolean(selectedJobId)}
           onClose={handleCloseDetails}
+          onApply={handleApplyFromDetails}
           onReport={handleReportFromDetails}
+          onViewRecruiter={handleViewRecruiterFromDetails}
+        />
+
+        {/* Recruiter Profile Modal */}
+        <RecruiterProfileModal
+          isOpen={Boolean(viewingRecruiterJob)}
+          recruiter={viewingRecruiterJob?.recruiter}
+          company={viewingRecruiterJob?.company}
+          onClose={handleCloseRecruiterProfile}
+        />
+
+        {/* Apply Job Modal */}
+        <ApplyJobModal
+          isOpen={Boolean(applyingJob)}
+          job={applyingJob}
+          onClose={() => setApplyingJob(null)}
+          onSuccess={handleApplySuccess}
         />
 
         {/* Report Job Modal */}

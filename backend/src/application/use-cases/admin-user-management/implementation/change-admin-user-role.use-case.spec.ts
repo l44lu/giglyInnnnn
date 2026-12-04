@@ -1,6 +1,8 @@
 import { NotFoundException, ForbiddenException } from '@nestjs/common';
 import { ChangeAdminUserRoleUseCase } from './change-admin-user-role.use-case';
 import { IUserRepository } from '../../../../domain/repositories/user.repository.interface';
+import { IAdminUserManagementRepository } from '../../../../domain/repositories/admin-user-management.repository.interface';
+import { AdminActionType } from '../../../../domain/enums/admin-action-type.enum';
 import { UserEntities, Role } from '../../../../domain/entities/user.entities';
 import { AdminUserResponseDto } from '../../../dto/admin-user-management/admin-user.response.dto';
 import { ChangeAdminUserRoleInputDto } from '../../../dto/admin-user-management/change-admin-user-role-input.dto';
@@ -8,6 +10,7 @@ import { ChangeAdminUserRoleInputDto } from '../../../dto/admin-user-management/
 describe('ChangeAdminUserRoleUseCase', () => {
   let useCase: ChangeAdminUserRoleUseCase;
   let userRepository: jest.Mocked<IUserRepository>;
+  let adminUserManagementRepository: jest.Mocked<IAdminUserManagementRepository>;
 
   const callingAdminId = 'calling-admin-uuid';
   const targetUserId = 'target-user-uuid';
@@ -40,11 +43,18 @@ describe('ChangeAdminUserRoleUseCase', () => {
       updatePassword: jest.fn(),
     };
 
-    useCase = new ChangeAdminUserRoleUseCase(userRepository);
+    adminUserManagementRepository = {
+      executeUserMutation: jest.fn(),
+    };
+
+    useCase = new ChangeAdminUserRoleUseCase(
+      userRepository,
+      adminUserManagementRepository,
+    );
   });
 
   describe('Role Transitions', () => {
-    it('1. should change role from WORKER to RECRUITER', async () => {
+    it('1. should change role from WORKER to RECRUITER, revoke sessions, and record audit', async () => {
       const worker = createBaseUser(Role.WORKER);
       const updatedUser = new UserEntities({
         ...worker,
@@ -52,20 +62,35 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.RECRUITER });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.RECRUITER,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { role: Role.RECRUITER },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: Role.WORKER,
+            newRole: Role.RECRUITER,
+          }),
+        },
       });
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.role).toBe(Role.RECRUITER);
     });
 
-    it('2. should change role from RECRUITER to WORKER', async () => {
+    it('2. should change role from RECRUITER to WORKER, revoke sessions, and record audit', async () => {
       const recruiter = createBaseUser(Role.RECRUITER);
       const updatedUser = new UserEntities({
         ...recruiter,
@@ -73,19 +98,34 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(recruiter);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.WORKER });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.WORKER,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { role: Role.WORKER },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: Role.RECRUITER,
+            newRole: Role.WORKER,
+          }),
+        },
       });
       expect(result.role).toBe(Role.WORKER);
     });
 
-    it('3. should change role from WORKER to ADMIN', async () => {
+    it('3. should change role from WORKER to ADMIN, revoke sessions, and record audit', async () => {
       const worker = createBaseUser(Role.WORKER);
       const updatedUser = new UserEntities({
         ...worker,
@@ -93,19 +133,34 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.ADMIN });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.ADMIN,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { role: Role.ADMIN },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: Role.WORKER,
+            newRole: Role.ADMIN,
+          }),
+        },
       });
       expect(result.role).toBe(Role.ADMIN);
     });
 
-    it('4. should change role from RECRUITER to ADMIN', async () => {
+    it('4. should change role from RECRUITER to ADMIN, revoke sessions, and record audit', async () => {
       const recruiter = createBaseUser(Role.RECRUITER);
       const updatedUser = new UserEntities({
         ...recruiter,
@@ -113,14 +168,29 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(recruiter);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.ADMIN });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.ADMIN,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { role: Role.ADMIN },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: Role.RECRUITER,
+            newRole: Role.ADMIN,
+          }),
+        },
       });
       expect(result.role).toBe(Role.ADMIN);
     });
@@ -133,14 +203,29 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(otherAdmin);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.WORKER });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.WORKER,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { role: Role.WORKER },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: Role.ADMIN,
+            newRole: Role.WORKER,
+          }),
+        },
       });
       expect(result.role).toBe(Role.WORKER);
     });
@@ -153,20 +238,51 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(otherAdmin);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.RECRUITER });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.RECRUITER,
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).toHaveBeenCalledWith({
+        targetUserId,
+        userUpdate: { role: Role.RECRUITER },
+        revokeRefreshTokens: true,
+        revokedReason: 'ADMIN_REVOKED',
+        audit: {
+          adminId: callingAdminId,
+          actionType: AdminActionType.USER_ROLE_CHANGED,
+          notes: JSON.stringify({
+            previousRole: Role.ADMIN,
+            newRole: Role.RECRUITER,
+          }),
+        },
       });
       expect(result.role).toBe(Role.RECRUITER);
     });
   });
 
   describe('Validation & Security Guards', () => {
+    it('should throw ForbiddenException if currentAdminId is missing or blank', async () => {
+      const dto = new ChangeAdminUserRoleInputDto({ role: Role.RECRUITER });
+
+      await expect(useCase.execute(targetUserId, dto, '')).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(useCase.execute(targetUserId, dto, '   ')).rejects.toThrow(
+        'Authenticated admin ID is required',
+      );
+
+      expect(userRepository.findById).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
+    });
+
     it('7. should throw NotFoundException when target user does not exist', async () => {
       userRepository.findById.mockResolvedValueOnce(null);
 
@@ -178,7 +294,9 @@ describe('ChangeAdminUserRoleUseCase', () => {
       await expect(
         useCase.execute('non-existent-uuid', dto, callingAdminId),
       ).rejects.toThrow('User not found');
-      expect(userRepository.update).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
     it('8. should throw ForbiddenException when current admin tries to change their own role', async () => {
@@ -193,10 +311,12 @@ describe('ChangeAdminUserRoleUseCase', () => {
       ).rejects.toThrow('Admins cannot change their own role');
 
       expect(userRepository.findById).not.toHaveBeenCalled();
-      expect(userRepository.update).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
     });
 
-    it('9. should handle no-op when requested role is already the target user current role (no repository update call)', async () => {
+    it('9. should handle no-op when requested role is already the target user current role (no mutation or audit call)', async () => {
       const worker = createBaseUser(Role.WORKER);
       userRepository.findById.mockResolvedValueOnce(worker);
 
@@ -204,7 +324,9 @@ describe('ChangeAdminUserRoleUseCase', () => {
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
 
       expect(userRepository.findById).toHaveBeenCalledWith(targetUserId);
-      expect(userRepository.update).not.toHaveBeenCalled();
+      expect(
+        adminUserManagementRepository.executeUserMutation,
+      ).not.toHaveBeenCalled();
       expect(result).toBeInstanceOf(AdminUserResponseDto);
       expect(result.role).toBe(Role.WORKER);
       expect(result.id).toBe(targetUserId);
@@ -212,7 +334,7 @@ describe('ChangeAdminUserRoleUseCase', () => {
   });
 
   describe('Isolation, Mapping & Unrelated Fields Integrity', () => {
-    it('10. should pass ONLY the role property to userRepository.update and no other fields', async () => {
+    it('10. should pass ONLY the role property in userUpdate and sanitized notes in audit', async () => {
       const worker = createBaseUser(Role.WORKER);
       const updatedUser = new UserEntities({
         ...worker,
@@ -220,17 +342,21 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.ADMIN });
       await useCase.execute(targetUserId, dto, callingAdminId);
 
-      expect(userRepository.update).toHaveBeenCalledWith(targetUserId, {
-        role: Role.ADMIN,
-      });
-      // Ensure only 1 key ('role') is present in update argument
-      const updatePayload = userRepository.update.mock.calls[0][1];
-      expect(Object.keys(updatePayload)).toEqual(['role']);
+      const mutationCall =
+        adminUserManagementRepository.executeUserMutation.mock.calls[0][0];
+      expect(Object.keys(mutationCall.userUpdate)).toEqual(['role']);
+      expect(mutationCall.userUpdate).toEqual({ role: Role.ADMIN });
+      expect(mutationCall.revokeRefreshTokens).toBe(true);
+      expect(mutationCall.revokedReason).toBe('ADMIN_REVOKED');
+      expect(mutationCall.audit.notes).not.toContain(worker.passWordHash);
+      expect(mutationCall.audit.notes).not.toContain(worker.email);
     });
 
     it('11. should return result mapped as AdminUserResponseDto through AdminUserMapper', async () => {
@@ -241,7 +367,9 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.RECRUITER });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
@@ -267,7 +395,9 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.ADMIN });
       const result = await useCase.execute(targetUserId, dto, callingAdminId);
@@ -290,7 +420,9 @@ describe('ChangeAdminUserRoleUseCase', () => {
       });
 
       userRepository.findById.mockResolvedValueOnce(worker);
-      userRepository.update.mockResolvedValueOnce(updatedUser);
+      adminUserManagementRepository.executeUserMutation.mockResolvedValueOnce(
+        updatedUser,
+      );
 
       const dto = new ChangeAdminUserRoleInputDto({ role: Role.ADMIN });
       const result = (await useCase.execute(
@@ -306,7 +438,7 @@ describe('ChangeAdminUserRoleUseCase', () => {
       expect(result.otp).toBeUndefined();
     });
 
-    it('14. should propagate unexpected repository errors', async () => {
+    it('14. should propagate unexpected repository errors from findById and executeUserMutation', async () => {
       userRepository.findById.mockRejectedValueOnce(
         new Error('Database connection failed'),
       );
@@ -316,6 +448,16 @@ describe('ChangeAdminUserRoleUseCase', () => {
       await expect(
         useCase.execute(targetUserId, dto, callingAdminId),
       ).rejects.toThrow('Database connection failed');
+
+      const worker = createBaseUser(Role.WORKER);
+      userRepository.findById.mockResolvedValueOnce(worker);
+      adminUserManagementRepository.executeUserMutation.mockRejectedValueOnce(
+        new Error('Audit write failure'),
+      );
+
+      await expect(
+        useCase.execute(targetUserId, dto, callingAdminId),
+      ).rejects.toThrow('Audit write failure');
     });
   });
 });

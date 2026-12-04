@@ -6,6 +6,11 @@ import type {
   JobPost,
   GetRecruiterJobsQuery,
   GetRecruiterJobPostsResponse,
+  GetJobApplicationsQuery,
+  GetJobApplicationsResponse,
+  UpdateJobApplicationStatusPayload,
+  JobApplicationStatusActionResponse,
+  AcceptJobApplicationResponse,
 } from "@/types/job";
 
 /**
@@ -109,5 +114,86 @@ export const reopenRecruiterJobPost = async (id: string): Promise<JobPost> => {
  */
 export const closeRecruiterJobPost = async (id: string): Promise<JobPost> => {
   const response = await api.patch<JobPost>(`/recruiter/jobs/${id}/close`);
+  return response.data;
+};
+
+/**
+ * Fetches paginated applicants, job summary context, and real status counts for a recruiter's job post.
+ * Dispatches GET /recruiter/jobs/:id/applications with HttpOnly credentials.
+ * Recruiter-only endpoint.
+ */
+export const getRecruiterJobApplications = async (
+  id: string,
+  query?: GetJobApplicationsQuery,
+  options?: { signal?: AbortSignal },
+): Promise<GetJobApplicationsResponse> => {
+  const response = await api.get<GetJobApplicationsResponse>(
+    `/recruiter/jobs/${id}/applications`,
+    {
+      params: query,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    },
+  );
+  return response.data;
+};
+
+const formatStatusPayload = (
+  payload?: UpdateJobApplicationStatusPayload,
+): UpdateJobApplicationStatusPayload | undefined => {
+  const trimmed = payload?.reasonNote?.trim();
+  return trimmed ? { reasonNote: trimmed } : undefined;
+};
+
+/**
+ * Shortlists a pending applicant for a recruiter's job post.
+ * Dispatches PATCH /recruiter/jobs/:id/applications/:applicationId/shortlist.
+ * Recruiter-only endpoint.
+ */
+export const shortlistJobApplication = async (
+  jobPostId: string,
+  applicationId: string,
+  payload?: UpdateJobApplicationStatusPayload,
+): Promise<JobApplicationStatusActionResponse> => {
+  const body = formatStatusPayload(payload);
+  const response = await api.patch<JobApplicationStatusActionResponse>(
+    `/recruiter/jobs/${jobPostId}/applications/${applicationId}/shortlist`,
+    body,
+  );
+  return response.data;
+};
+
+/**
+ * Accepts an applicant for a recruiter's job post, enforcing capacity and auto-rejecting remaining applicants if filled.
+ * Dispatches PATCH /recruiter/jobs/:id/applications/:applicationId/accept.
+ * Recruiter-only endpoint.
+ */
+export const acceptJobApplication = async (
+  jobPostId: string,
+  applicationId: string,
+  payload?: UpdateJobApplicationStatusPayload,
+): Promise<AcceptJobApplicationResponse> => {
+  const body = formatStatusPayload(payload);
+  const response = await api.patch<AcceptJobApplicationResponse>(
+    `/recruiter/jobs/${jobPostId}/applications/${applicationId}/accept`,
+    body,
+  );
+  return response.data;
+};
+
+/**
+ * Rejects an applicant for a recruiter's job post.
+ * Dispatches PATCH /recruiter/jobs/:id/applications/:applicationId/reject.
+ * Recruiter-only endpoint.
+ */
+export const rejectJobApplication = async (
+  jobPostId: string,
+  applicationId: string,
+  payload?: UpdateJobApplicationStatusPayload,
+): Promise<JobApplicationStatusActionResponse> => {
+  const body = formatStatusPayload(payload);
+  const response = await api.patch<JobApplicationStatusActionResponse>(
+    `/recruiter/jobs/${jobPostId}/applications/${applicationId}/reject`,
+    body,
+  );
   return response.data;
 };

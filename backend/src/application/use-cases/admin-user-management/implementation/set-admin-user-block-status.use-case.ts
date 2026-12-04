@@ -5,7 +5,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { IUserRepository } from '../../../../domain/repositories/user.repository.interface';
-import { IRefreshTokenRepository } from '../../../../domain/repositories/refresh-token.repository.interface';
+import { IAdminUserManagementRepository } from '../../../../domain/repositories/admin-user-management.repository.interface';
+import { AdminActionType } from '../../../../domain/enums/admin-action-type.enum';
 import { AdminUserResponseDto } from '../../../dto/admin-user-management/admin-user.response.dto';
 import { AdminUserMapper } from '../../../mappers/admin-user-management.mapper';
 import { ISetAdminUserBlockStatusUseCase } from '../interface/set-admin-user-block-status.use-case.interface';
@@ -15,8 +16,8 @@ export class SetAdminUserBlockStatusUseCase implements ISetAdminUserBlockStatusU
   constructor(
     @Inject(IUserRepository)
     private readonly userRepository: IUserRepository,
-    @Inject(IRefreshTokenRepository)
-    private readonly refreshTokenRepository: IRefreshTokenRepository,
+    @Inject(IAdminUserManagementRepository)
+    private readonly adminUserManagementRepository: IAdminUserManagementRepository,
   ) {}
 
   async execute(
@@ -44,20 +45,26 @@ export class SetAdminUserBlockStatusUseCase implements ISetAdminUserBlockStatusU
       return AdminUserMapper.toResponseDto(user);
     }
 
-    // 4. Persist ONLY the isBlocked change
-    const updatedUser = await this.userRepository.update(userId, {
-      isBlocked,
-    });
+    // 4. Persist isBlocked, revoke active tokens when blocking, and record AdminAction atomically
+    const updatedUser =
+      await this.adminUserManagementRepository.executeUserMutation({
+        targetUserId: userId,
+        userUpdate: { isBlocked },
+        revokeRefreshTokens: isBlocked,
+        ...(isBlocked && { revokedReason: 'ADMIN_REVOKED' }),
+        audit: {
+          adminId: currentAdminId,
+          actionType: isBlocked
+            ? AdminActionType.USER_BLOCKED
+            : AdminActionType.USER_UNBLOCKED,
+          notes: JSON.stringify({
+            previousIsBlocked: user.isBlocked,
+            newIsBlocked: isBlocked,
+          }),
+        },
+      });
 
-    // 5. When blocking a user, revoke all active refresh tokens across all devices
-    if (isBlocked) {
-      await this.refreshTokenRepository.revokeAllForUser(
-        userId,
-        'ADMIN_REVOKED',
-      );
-    }
-
-    // 6. Map to safe AdminUserResponseDto
+    // 5. Map to safe AdminUserResponseDto
     return AdminUserMapper.toResponseDto(updatedUser);
   }
 }

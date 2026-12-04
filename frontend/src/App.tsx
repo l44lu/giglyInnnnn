@@ -12,6 +12,7 @@ import RecruiterDashboard from "./pages/recruiter/RecruiterDashboard";
 import RecruiterProfile from "./pages/recruiter/RecruiterProfile";
 import PostJob from "./pages/recruiter/PostJob";
 import EditJob from "./pages/recruiter/EditJob";
+import JobApplicants from "./pages/recruiter/JobApplicants";
 import MyPostings from "./pages/recruiter/MyPostings";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminWorkers from "./pages/admin/AdminWorkers";
@@ -92,6 +93,14 @@ function App() {
             element={
               <ProtectedRoute allowedRoles={["RECRUITER"]}>
                 <EditJob />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/recruiter/jobs/:id/applications"
+            element={
+              <ProtectedRoute allowedRoles={["RECRUITER"]}>
+                <JobApplicants />
               </ProtectedRoute>
             }
           />

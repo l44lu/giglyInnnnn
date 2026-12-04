@@ -24,8 +24,10 @@ describe('Job Posting Feature (e2e)', () => {
   let configService: ConfigService;
 
   let recruiterUser: User & { recruiterProfile: RecruiterProfile };
+  let recruiterBUser: User & { recruiterProfile: RecruiterProfile };
   let workerUser: User;
   let recruiterCookie: string;
+  let recruiterBCookie: string;
   let workerCookie: string;
 
   let testCategory: JobCategory;
@@ -56,14 +58,9 @@ describe('Job Posting Feature (e2e)', () => {
     prismaService = app.get<PrismaService>(PrismaService);
     tokenService = app.get<ITokenService>(ITokenService);
 
-    // 1. Identify active, unblocked recruiter user with RecruiterProfile
-    const recruiter = await prismaService.user.findFirst({
-      where: {
-        role: { code: Role.RECRUITER },
-        isActive: true,
-        isBlocked: false,
-        recruiterProfile: { isNot: null },
-      },
+    // 1. Identify active, unblocked recruiter user with RecruiterProfile from deterministic fixture
+    const recruiter = await prismaService.user.findUnique({
+      where: { email: 'e2e-recruiter@gigly.test' },
       include: {
         role: true,
         recruiterProfile: true,
@@ -72,18 +69,32 @@ describe('Job Posting Feature (e2e)', () => {
 
     if (!recruiter || !recruiter.recruiterProfile) {
       throw new Error(
-        'Prerequisite setup failed: No active unblocked recruiter with RecruiterProfile found in database',
+        'Prerequisite setup failed: Deterministic recruiter fixture (e2e-recruiter@gigly.test) with RecruiterProfile not found in database',
       );
     }
     recruiterUser = recruiter as User & { recruiterProfile: RecruiterProfile };
 
-    // 2. Identify active, unblocked worker user for authorization testing
-    const worker = await prismaService.user.findFirst({
-      where: {
-        role: { code: Role.WORKER },
-        isActive: true,
-        isBlocked: false,
+    // 1b. Identify active, unblocked recruiter B user with RecruiterProfile from deterministic fixture
+    const recruiterB = await prismaService.user.findUnique({
+      where: { email: 'e2e-recruiter-b@gigly.test' },
+      include: {
+        role: true,
+        recruiterProfile: true,
       },
+    });
+
+    if (!recruiterB || !recruiterB.recruiterProfile) {
+      throw new Error(
+        'Prerequisite setup failed: Deterministic recruiter B fixture (e2e-recruiter-b@gigly.test) with RecruiterProfile not found in database',
+      );
+    }
+    recruiterBUser = recruiterB as User & {
+      recruiterProfile: RecruiterProfile;
+    };
+
+    // 2. Identify active, unblocked worker user from deterministic fixture
+    const worker = await prismaService.user.findUnique({
+      where: { email: 'e2e-worker@gigly.test' },
       include: {
         role: true,
       },
@@ -91,7 +102,7 @@ describe('Job Posting Feature (e2e)', () => {
 
     if (!worker) {
       throw new Error(
-        'Prerequisite setup failed: No active unblocked worker found in database',
+        'Prerequisite setup failed: Deterministic worker fixture (e2e-worker@gigly.test) not found in database',
       );
     }
     workerUser = worker;
@@ -103,6 +114,13 @@ describe('Job Posting Feature (e2e)', () => {
       role: Role.RECRUITER,
     });
     recruiterCookie = `access_token=${recruiterToken}`;
+
+    const recruiterBToken = await tokenService.issueAccessToken({
+      sub: recruiterBUser.id,
+      email: recruiterBUser.email,
+      role: Role.RECRUITER,
+    });
+    recruiterBCookie = `access_token=${recruiterBToken}`;
 
     const workerToken = await tokenService.issueAccessToken({
       sub: workerUser.id,
@@ -480,7 +498,7 @@ describe('Job Posting Feature (e2e)', () => {
       expect(res.body.success).toBe(false);
       expect(res.body.statusCode).toBe(403);
       expect(res.body.message).toBe(
-        'Access denied: You do not have the required role to access this resource',
+        'Forbidden resource. Requires one of the following roles: [RECRUITER]',
       );
     });
 
@@ -492,7 +510,11 @@ describe('Job Posting Feature (e2e)', () => {
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
       expect(res.body.statusCode).toBe(400);
-      expect(res.body.message).toContain('Status filter must be one of');
+      expect(res.body.message).toBe('Validation failed');
+      expect(Array.isArray(res.body.errors)).toBe(true);
+      expect(res.body.errors).toContain(
+        'Status filter must be one of: all, active, draft, paused, closed',
+      );
     });
 
     it('returns 400 Bad Request when non-whitelisted property (recruiterId) is supplied in query', async () => {
@@ -503,7 +525,9 @@ describe('Job Posting Feature (e2e)', () => {
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
       expect(res.body.statusCode).toBe(400);
-      expect(res.body.message).toContain(
+      expect(res.body.message).toBe('Validation failed');
+      expect(Array.isArray(res.body.errors)).toBe(true);
+      expect(res.body.errors).toContain(
         'property recruiterId should not exist',
       );
     });
@@ -772,6 +796,608 @@ describe('Job Posting Feature (e2e)', () => {
         .set('Cookie', [recruiterCookie]);
 
       expect(res.status).toBe(409);
+    });
+  });
+
+  describe('H. Cross-Recruiter Ownership & IDOR Protection (e2e)', () => {
+    let ownerDraftJobId: string;
+    let ownerOpenJobId: string;
+    let ownerAppId: string;
+    let originalOpenJobSnapshot: {
+      title: string;
+      description: string;
+      workType: string;
+      paymentStructure: string;
+      hourlyRateMin: string | null;
+      hourlyRateMax: string | null;
+      status: string;
+      updatedAt: Date;
+    };
+    const localUserIds: string[] = [];
+    const localWorkerProfileIds: string[] = [];
+
+    beforeAll(async () => {
+      const workerRole = await prismaService.appRole.findUnique({
+        where: { code: Role.WORKER },
+      });
+      if (!workerRole) {
+        throw new Error('Prerequisite setup failed: WORKER AppRole must exist');
+      }
+
+      const suffix = `idor-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      // 1. Create dedicated worker for this test block
+      const worker = await prismaService.user.create({
+        data: {
+          email: `e2e-idor-worker-${suffix}@example.com`,
+          passwordHash: 'test-hash-not-for-login',
+          roleId: workerRole.id,
+          firstName: 'IdorWorker',
+          lastName: 'E2E',
+        },
+      });
+      localUserIds.push(worker.id);
+
+      const workerProfile = await prismaService.workerProfile.create({
+        data: { userId: worker.id },
+      });
+      localWorkerProfileIds.push(workerProfile.id);
+
+      // 2. Create Recruiter A Draft Job
+      const draftJob = await prismaService.jobPost.create({
+        data: {
+          recruiterId: recruiterUser.recruiterProfile.id,
+          categoryId: testCategory.id,
+          title: `Recruiter A Draft Job ${suffix}`,
+          description: 'Original draft description created by Recruiter A',
+          workType: 'remote',
+          workersNeeded: 1,
+          paymentStructure: 'fixed',
+          budgetAmount: '500.00',
+          status: 'draft',
+          adminReviewStatus: 'approved',
+        },
+      });
+      ownerDraftJobId = draftJob.id;
+      createdJobPostIds.push(ownerDraftJobId);
+
+      // 3. Create Recruiter A Open Job
+      const openJob = await prismaService.jobPost.create({
+        data: {
+          recruiterId: recruiterUser.recruiterProfile.id,
+          categoryId: testCategory.id,
+          title: `Recruiter A Active Job ${suffix}`,
+          description: 'Original active description created by Recruiter A',
+          workType: 'remote',
+          workersNeeded: 1,
+          paymentStructure: 'hourly',
+          hourlyRateMin: '25.00',
+          hourlyRateMax: '35.00',
+          status: 'open',
+          adminReviewStatus: 'approved',
+        },
+      });
+      ownerOpenJobId = openJob.id;
+      createdJobPostIds.push(ownerOpenJobId);
+      originalOpenJobSnapshot = {
+        title: openJob.title,
+        description: openJob.description,
+        workType: openJob.workType,
+        paymentStructure: openJob.paymentStructure,
+        hourlyRateMin: openJob.hourlyRateMin
+          ? openJob.hourlyRateMin.toString()
+          : null,
+        hourlyRateMax: openJob.hourlyRateMax
+          ? openJob.hourlyRateMax.toString()
+          : null,
+        status: openJob.status,
+        updatedAt: openJob.updatedAt,
+      };
+
+      // 4. Create an application on Recruiter A's Open Job
+      const app = await prismaService.jobApplication.create({
+        data: {
+          jobPostId: ownerOpenJobId,
+          workerId: workerProfile.id,
+          status: 'pending',
+        },
+      });
+      ownerAppId = app.id;
+    });
+
+    afterAll(async () => {
+      try {
+        if (ownerOpenJobId) {
+          await prismaService.jobApplicationStatusHistory.deleteMany({
+            where: { application: { jobPostId: ownerOpenJobId } },
+          });
+          await prismaService.jobApplication.deleteMany({
+            where: { jobPostId: ownerOpenJobId },
+          });
+          await prismaService.jobPostSkill.deleteMany({
+            where: { jobPostId: ownerOpenJobId },
+          });
+          await prismaService.jobPost.deleteMany({
+            where: { id: ownerOpenJobId },
+          });
+        }
+        if (ownerDraftJobId) {
+          await prismaService.jobPostSkill.deleteMany({
+            where: { jobPostId: ownerDraftJobId },
+          });
+          await prismaService.jobPost.deleteMany({
+            where: { id: ownerDraftJobId },
+          });
+        }
+        if (localWorkerProfileIds.length > 0) {
+          await prismaService.workerProfile.deleteMany({
+            where: { id: { in: localWorkerProfileIds } },
+          });
+        }
+        if (localUserIds.length > 0) {
+          await prismaService.user.deleteMany({
+            where: { id: { in: localUserIds } },
+          });
+        }
+      } catch (err) {
+        console.error('Failed to cleanup Section H E2E test data:', err);
+      }
+    });
+
+    it('GET /recruiter/jobs/:id - Recruiter B cannot read Recruiter A job (403 Forbidden)', async () => {
+      const res = await request(httpServer)
+        .get(`/recruiter/jobs/${ownerOpenJobId}`)
+        .set('Cookie', [recruiterBCookie]);
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to view this job post',
+      );
+    });
+
+    it('PATCH /recruiter/jobs/:id - Recruiter B cannot update Recruiter A job (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${ownerOpenJobId}`)
+        .set('Cookie', [recruiterBCookie])
+        .send({
+          categoryId: testCategory.id,
+          title: 'Compromised Title by Recruiter B',
+          description: 'Compromised description by unauthorized recruiter',
+          workType: WorkType.LOCAL,
+          paymentStructure: PaymentStructure.HOURLY,
+          hourlyRate: 99,
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to edit this job post',
+      );
+
+      // Verify actual PostgreSQL persistence remained unchanged
+      const postMutationJob = await prismaService.jobPost.findUnique({
+        where: { id: ownerOpenJobId },
+      });
+      expect(postMutationJob!.title).toBe(originalOpenJobSnapshot.title);
+      expect(postMutationJob!.description).toBe(
+        originalOpenJobSnapshot.description,
+      );
+      expect(postMutationJob!.workType).toBe(originalOpenJobSnapshot.workType);
+      expect(postMutationJob!.paymentStructure).toBe(
+        originalOpenJobSnapshot.paymentStructure,
+      );
+      expect(
+        postMutationJob!.hourlyRateMin
+          ? postMutationJob!.hourlyRateMin.toString()
+          : null,
+      ).toBe(originalOpenJobSnapshot.hourlyRateMin);
+      expect(
+        postMutationJob!.hourlyRateMax
+          ? postMutationJob!.hourlyRateMax.toString()
+          : null,
+      ).toBe(originalOpenJobSnapshot.hourlyRateMax);
+      expect(postMutationJob!.updatedAt.toISOString()).toBe(
+        originalOpenJobSnapshot.updatedAt.toISOString(),
+      );
+    });
+
+    it('PATCH /recruiter/jobs/:id/publish - Recruiter B cannot publish Recruiter A draft job (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${ownerDraftJobId}/publish`)
+        .set('Cookie', [recruiterBCookie]);
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to publish this job post',
+      );
+
+      // Verify actual PostgreSQL persistence remained 'draft'
+      const postMutationDraft = await prismaService.jobPost.findUnique({
+        where: { id: ownerDraftJobId },
+      });
+      expect(postMutationDraft!.status).toBe('draft');
+    });
+
+    it('PATCH /recruiter/jobs/:id/pause - Recruiter B cannot pause Recruiter A job (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${ownerOpenJobId}/pause`)
+        .set('Cookie', [recruiterBCookie]);
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to modify this job post',
+      );
+
+      // Verify actual PostgreSQL persistence remained 'open'
+      const postMutationJob = await prismaService.jobPost.findUnique({
+        where: { id: ownerOpenJobId },
+      });
+      expect(postMutationJob!.status).toBe('open');
+    });
+
+    it('PATCH /recruiter/jobs/:id/close - Recruiter B cannot close Recruiter A job (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${ownerOpenJobId}/close`)
+        .set('Cookie', [recruiterBCookie]);
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to modify this job post',
+      );
+
+      // Verify actual PostgreSQL persistence remained 'open'
+      const postMutationJob = await prismaService.jobPost.findUnique({
+        where: { id: ownerOpenJobId },
+      });
+      expect(postMutationJob!.status).toBe('open');
+    });
+
+    it('GET /recruiter/jobs/:id/applications - Recruiter B cannot view Recruiter A applications (403 Forbidden)', async () => {
+      const res = await request(httpServer)
+        .get(`/recruiter/jobs/${ownerOpenJobId}/applications`)
+        .set('Cookie', [recruiterBCookie]);
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to view applications for this job post',
+      );
+    });
+
+    it('PATCH .../shortlist - Recruiter B cannot shortlist Recruiter A applicant (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(
+          `/recruiter/jobs/${ownerOpenJobId}/applications/${ownerAppId}/shortlist`,
+        )
+        .set('Cookie', [recruiterBCookie])
+        .send({ reasonNote: 'Illegal shortlist by Recruiter B' });
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to manage applications for this job',
+      );
+
+      // Verify actual PostgreSQL persistence remained 'pending'
+      const postMutationApp = await prismaService.jobApplication.findUnique({
+        where: { id: ownerAppId },
+      });
+      expect(postMutationApp!.status).toBe('pending');
+
+      const history = await prismaService.jobApplicationStatusHistory.findMany({
+        where: { applicationId: ownerAppId },
+      });
+      expect(history.length).toBe(0);
+    });
+
+    it('PATCH .../accept - Recruiter B cannot accept Recruiter A applicant (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(
+          `/recruiter/jobs/${ownerOpenJobId}/applications/${ownerAppId}/accept`,
+        )
+        .set('Cookie', [recruiterBCookie]);
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to manage applications for this job',
+      );
+
+      // Verify actual PostgreSQL persistence: application remains 'pending', job remains 'open'
+      const postMutationApp = await prismaService.jobApplication.findUnique({
+        where: { id: ownerAppId },
+      });
+      expect(postMutationApp!.status).toBe('pending');
+
+      const postMutationJob = await prismaService.jobPost.findUnique({
+        where: { id: ownerOpenJobId },
+      });
+      expect(postMutationJob!.status).toBe('open');
+
+      const history = await prismaService.jobApplicationStatusHistory.findMany({
+        where: { applicationId: ownerAppId },
+      });
+      expect(history.length).toBe(0);
+    });
+
+    it('PATCH .../reject - Recruiter B cannot reject Recruiter A applicant (403 Forbidden, database unchanged)', async () => {
+      const res = await request(httpServer)
+        .patch(
+          `/recruiter/jobs/${ownerOpenJobId}/applications/${ownerAppId}/reject`,
+        )
+        .set('Cookie', [recruiterBCookie])
+        .send({ reasonNote: 'Illegal reject by Recruiter B' });
+
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(403);
+      expect(res.body.message).toBe(
+        'You do not have permission to manage applications for this job',
+      );
+
+      // Verify actual PostgreSQL persistence remained 'pending'
+      const postMutationApp = await prismaService.jobApplication.findUnique({
+        where: { id: ownerAppId },
+      });
+      expect(postMutationApp!.status).toBe('pending');
+
+      const history = await prismaService.jobApplicationStatusHistory.findMany({
+        where: { applicationId: ownerAppId },
+      });
+      expect(history.length).toBe(0);
+    });
+  });
+
+  describe('I. Job/Application Relationship Integrity (e2e)', () => {
+    let job1Id: string;
+    let job2Id: string;
+    let app1Id: string;
+    let app2Id: string;
+    const localUserIds: string[] = [];
+    const localWorkerProfileIds: string[] = [];
+
+    beforeAll(async () => {
+      const workerRole = await prismaService.appRole.findUnique({
+        where: { code: Role.WORKER },
+      });
+      if (!workerRole) {
+        throw new Error('Prerequisite setup failed: WORKER AppRole must exist');
+      }
+
+      const suffix = `rel-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      // Create two distinct workers
+      for (let i = 1; i <= 2; i++) {
+        const u = await prismaService.user.create({
+          data: {
+            email: `e2e-rel-worker-${suffix}-${i}@example.com`,
+            passwordHash: 'test-hash-not-for-login',
+            roleId: workerRole.id,
+            firstName: `RelWorker${i}`,
+            lastName: 'E2E',
+          },
+        });
+        localUserIds.push(u.id);
+
+        const wp = await prismaService.workerProfile.create({
+          data: { userId: u.id },
+        });
+        localWorkerProfileIds.push(wp.id);
+      }
+
+      // Create Job 1 (owned by Recruiter A)
+      const job1 = await prismaService.jobPost.create({
+        data: {
+          recruiterId: recruiterUser.recruiterProfile.id,
+          categoryId: testCategory.id,
+          title: `Recruiter A Relationship Job 1 ${suffix}`,
+          description: 'Job 1 for relationship mismatch verification',
+          workType: 'remote',
+          workersNeeded: 1,
+          paymentStructure: 'fixed',
+          budgetAmount: '200.00',
+          status: 'open',
+          adminReviewStatus: 'approved',
+        },
+      });
+      job1Id = job1.id;
+      createdJobPostIds.push(job1Id);
+
+      // Create Job 2 (also owned by Recruiter A)
+      const job2 = await prismaService.jobPost.create({
+        data: {
+          recruiterId: recruiterUser.recruiterProfile.id,
+          categoryId: testCategory.id,
+          title: `Recruiter A Relationship Job 2 ${suffix}`,
+          description: 'Job 2 for relationship mismatch verification',
+          workType: 'remote',
+          workersNeeded: 1,
+          paymentStructure: 'fixed',
+          budgetAmount: '250.00',
+          status: 'open',
+          adminReviewStatus: 'approved',
+        },
+      });
+      job2Id = job2.id;
+      createdJobPostIds.push(job2Id);
+
+      // Create Application 1 on Job 1
+      const app1 = await prismaService.jobApplication.create({
+        data: {
+          jobPostId: job1Id,
+          workerId: localWorkerProfileIds[0],
+          status: 'pending',
+        },
+      });
+      app1Id = app1.id;
+
+      // Create Application 2 on Job 2
+      const app2 = await prismaService.jobApplication.create({
+        data: {
+          jobPostId: job2Id,
+          workerId: localWorkerProfileIds[1],
+          status: 'pending',
+        },
+      });
+      app2Id = app2.id;
+    });
+
+    afterAll(async () => {
+      try {
+        for (const jId of [job1Id, job2Id]) {
+          if (jId) {
+            await prismaService.jobApplicationStatusHistory.deleteMany({
+              where: { application: { jobPostId: jId } },
+            });
+            await prismaService.jobApplication.deleteMany({
+              where: { jobPostId: jId },
+            });
+            await prismaService.jobPostSkill.deleteMany({
+              where: { jobPostId: jId },
+            });
+            await prismaService.jobPost.deleteMany({
+              where: { id: jId },
+            });
+          }
+        }
+        if (localWorkerProfileIds.length > 0) {
+          await prismaService.workerProfile.deleteMany({
+            where: { id: { in: localWorkerProfileIds } },
+          });
+        }
+        if (localUserIds.length > 0) {
+          await prismaService.user.deleteMany({
+            where: { id: { in: localUserIds } },
+          });
+        }
+      } catch (err) {
+        console.error('Failed to cleanup Section I E2E test data:', err);
+      }
+    });
+
+    it('PATCH .../shortlist returns 404 Not Found when application belongs to Job B, called on Job A URL', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${job1Id}/applications/${app2Id}/shortlist`)
+        .set('Cookie', [recruiterCookie])
+        .send({ reasonNote: 'Mismatch attempt' });
+
+      expect(res.status).toBe(404);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(404);
+      expect(res.body.message).toBe('Job application not found');
+
+      // Database verification
+      const dbApp2 = await prismaService.jobApplication.findUnique({
+        where: { id: app2Id },
+      });
+      expect(dbApp2!.status).toBe('pending');
+
+      const dbApp1 = await prismaService.jobApplication.findUnique({
+        where: { id: app1Id },
+      });
+      expect(dbApp1!.status).toBe('pending');
+
+      const dbJob1 = await prismaService.jobPost.findUnique({
+        where: { id: job1Id },
+      });
+      expect(dbJob1!.status).toBe('open');
+
+      const dbJob2 = await prismaService.jobPost.findUnique({
+        where: { id: job2Id },
+      });
+      expect(dbJob2!.status).toBe('open');
+
+      const history = await prismaService.jobApplicationStatusHistory.findMany({
+        where: { applicationId: app2Id },
+      });
+      expect(history.length).toBe(0);
+    });
+
+    it('PATCH .../accept returns 404 Not Found when application belongs to Job B, called on Job A URL', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${job1Id}/applications/${app2Id}/accept`)
+        .set('Cookie', [recruiterCookie]);
+
+      expect(res.status).toBe(404);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(404);
+      expect(res.body.message).toBe('Job application not found');
+
+      // Database verification
+      const dbApp2 = await prismaService.jobApplication.findUnique({
+        where: { id: app2Id },
+      });
+      expect(dbApp2!.status).toBe('pending');
+
+      const dbApp1 = await prismaService.jobApplication.findUnique({
+        where: { id: app1Id },
+      });
+      expect(dbApp1!.status).toBe('pending');
+
+      const dbJob1 = await prismaService.jobPost.findUnique({
+        where: { id: job1Id },
+      });
+      expect(dbJob1!.status).toBe('open');
+
+      const dbJob2 = await prismaService.jobPost.findUnique({
+        where: { id: job2Id },
+      });
+      expect(dbJob2!.status).toBe('open');
+
+      const history = await prismaService.jobApplicationStatusHistory.findMany({
+        where: { applicationId: app2Id },
+      });
+      expect(history.length).toBe(0);
+    });
+
+    it('PATCH .../reject returns 404 Not Found when application belongs to Job B, called on Job A URL', async () => {
+      const res = await request(httpServer)
+        .patch(`/recruiter/jobs/${job1Id}/applications/${app2Id}/reject`)
+        .set('Cookie', [recruiterCookie])
+        .send({ reasonNote: 'Mismatch attempt' });
+
+      expect(res.status).toBe(404);
+      expect(res.body.success).toBe(false);
+      expect(res.body.statusCode).toBe(404);
+      expect(res.body.message).toBe('Job application not found');
+
+      // Database verification
+      const dbApp2 = await prismaService.jobApplication.findUnique({
+        where: { id: app2Id },
+      });
+      expect(dbApp2!.status).toBe('pending');
+
+      const dbApp1 = await prismaService.jobApplication.findUnique({
+        where: { id: app1Id },
+      });
+      expect(dbApp1!.status).toBe('pending');
+
+      const dbJob1 = await prismaService.jobPost.findUnique({
+        where: { id: job1Id },
+      });
+      expect(dbJob1!.status).toBe('open');
+
+      const dbJob2 = await prismaService.jobPost.findUnique({
+        where: { id: job2Id },
+      });
+      expect(dbJob2!.status).toBe('open');
+
+      const history = await prismaService.jobApplicationStatusHistory.findMany({
+        where: { applicationId: app2Id },
+      });
+      expect(history.length).toBe(0);
     });
   });
 });

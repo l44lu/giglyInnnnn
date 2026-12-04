@@ -6,12 +6,16 @@ export interface JobPaginationProps {
   pagination: PaginationMetadata;
   onPageChange: (page: number) => void;
   className?: string;
+  itemLabel?: string;
+  ariaLabel?: string;
 }
 
 export const JobPagination: React.FC<JobPaginationProps> = ({
   pagination,
   onPageChange,
   className = "",
+  itemLabel = "jobs",
+  ariaLabel = "Job pagination navigation",
 }) => {
   const { total, page, limit, totalPages } = pagination;
 
@@ -42,19 +46,19 @@ export const JobPagination: React.FC<JobPaginationProps> = ({
 
   return (
     <nav
-      aria-label="Job pagination navigation"
+      aria-label={ariaLabel}
       data-testid="job-pagination"
       className={`flex flex-col sm:flex-row items-center justify-between gap-4 py-4 px-2 ${className}`}
     >
       {/* Result count descriptor */}
       <div className="text-xs sm:text-sm text-slate-500 font-medium">
         {total === 0 ? (
-          <span>No jobs to display</span>
+          <span>No {itemLabel} to display</span>
         ) : (
           <span>
             Showing <strong className="text-slate-900">{startItem}</strong>–
             <strong className="text-slate-900">{endItem}</strong> of{" "}
-            <strong className="text-slate-900">{total}</strong> jobs
+            <strong className="text-slate-900">{total}</strong> {itemLabel}
           </span>
         )}
       </div>

@@ -8,6 +8,7 @@ import {
   Building2,
   RefreshCw,
   SearchX,
+  ChevronRight,
 } from "lucide-react";
 import { type WorkerJobDetails, WorkType, PaymentStructure } from "@/types/job";
 import { getWorkerJobDetails } from "@/lib/worker-api";
@@ -19,6 +20,7 @@ export interface JobDetailsModalProps {
   onClose: () => void;
   onApply?: (job: WorkerJobDetails) => void;
   onReport?: (job: WorkerJobDetails) => void;
+  onViewRecruiter?: (job: WorkerJobDetails) => void;
   className?: string;
 }
 
@@ -52,6 +54,7 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
   onClose,
   onApply,
   onReport,
+  onViewRecruiter,
   className = "",
 }) => {
   const [job, setJob] = useState<WorkerJobDetails | null>(null);
@@ -357,14 +360,56 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
                 aria-labelledby="recruiter-heading"
                 className="space-y-3"
               >
-                <h3
-                  id="recruiter-heading"
-                  className="text-xs sm:text-sm font-bold text-slate-900"
-                >
-                  About the Recruiter
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3
+                    id="recruiter-heading"
+                    className="text-xs sm:text-sm font-bold text-slate-900"
+                  >
+                    About the Recruiter
+                  </h3>
+                  {onViewRecruiter && job.recruiter && (
+                    <button
+                      type="button"
+                      data-testid="btn-view-recruiter"
+                      onClick={() => onViewRecruiter(job)}
+                      className="text-xs font-semibold text-[#1877f2] hover:text-[#1565cc] flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <span>View Profile</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-                <div className="rounded-2xl border border-slate-100 bg-slate-50/60 p-4 sm:p-5 space-y-3.5">
+                <div
+                  data-testid="card-recruiter-clickable"
+                  role={onViewRecruiter && job.recruiter ? "button" : undefined}
+                  tabIndex={onViewRecruiter && job.recruiter ? 0 : undefined}
+                  onClick={
+                    onViewRecruiter && job.recruiter
+                      ? () => onViewRecruiter(job)
+                      : undefined
+                  }
+                  onKeyDown={
+                    onViewRecruiter && job.recruiter
+                      ? (e: React.KeyboardEvent) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onViewRecruiter(job);
+                          }
+                        }
+                      : undefined
+                  }
+                  aria-label={
+                    onViewRecruiter && job.recruiter
+                      ? `View recruiter profile for ${job.recruiter.name || "recruiter"}`
+                      : undefined
+                  }
+                  className={`rounded-2xl border border-slate-100 bg-slate-50/60 p-4 sm:p-5 space-y-3.5 ${
+                    onViewRecruiter && job.recruiter
+                      ? "hover:border-slate-300 hover:bg-slate-100/70 transition-all cursor-pointer group"
+                      : ""
+                  }`}
+                >
                   <div className="flex items-center gap-3.5">
                     {job.recruiter?.avatarUrl ? (
                       <img
@@ -379,12 +424,17 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
                     )}
 
                     <div className="min-w-0 flex-1">
-                      <h4
-                        data-testid="recruiter-name"
-                        className="text-sm sm:text-base font-bold text-slate-900 truncate"
-                      >
-                        {job.recruiter?.name || "Recruiter"}
-                      </h4>
+                      <div className="flex items-center justify-between gap-2">
+                        <h4
+                          data-testid="recruiter-name"
+                          className="text-sm sm:text-base font-bold text-slate-900 truncate"
+                        >
+                          {job.recruiter?.name || "Recruiter"}
+                        </h4>
+                        {onViewRecruiter && job.recruiter && (
+                          <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-600 transition-colors shrink-0" />
+                        )}
+                      </div>
 
                       {job.recruiter?.roleTitle && (
                         <p
@@ -419,6 +469,14 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
                       </p>
                     </div>
                   ) : null}
+
+                  {onViewRecruiter && job.recruiter && (
+                    <p className="text-[11px] text-slate-400 border-t border-slate-100 pt-2.5">
+                      Clicking the recruiter profile opens a detailed company
+                      and recruiter profile with ratings, response quality, and
+                      worker feedback.
+                    </p>
+                  )}
                 </div>
               </section>
 
